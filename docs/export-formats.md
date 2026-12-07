@@ -100,6 +100,7 @@ Choose **Obsidian** as the format. *Export* becomes **Save | Open**:
 - The first time, a page opens where you pick your notes folder (Chrome asks for permission once). Notes go to `<folder>/<chat title>/` with their `assets/` and `files/`, as in the ZIP.
 - **Open** opens the note saved last from this chat in Obsidian (`obsidian://open`).
 - Change the folder under *Settings → Obsidian → Notes folder*.
+- With the optional [Chat Intelligent UI desktop plugin](../obsidian-plugin/README.md) installed, supported cards replay inline in Reading view. The note keeps `chat-ui` blocks with data in `ui/chat-ui-*.json` and static previews in `assets/`, independently of the debug-data setting. Reading view shows the card once (or the preview on failure), while its searchable text is kept in Markdown. Keep these folders beside the note. Native demos, maps and embedded apps keep their existing preview/link behavior. Generic Markdown ZIP and text exports are unchanged.
 
 ## Generic or Obsidian Markdown
 

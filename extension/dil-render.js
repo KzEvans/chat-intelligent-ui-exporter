@@ -1237,11 +1237,47 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
     const fallback = () => {const t = doc.createElement('textarea');t.value = text;t.style.cssText = 'position:fixed;opacity:0';doc.body.append(t);t.select();try {doc.execCommand('copy');} catch {}t.remove();};
     try {doc.defaultView.navigator.clipboard.writeText(text).catch(fallback);} catch {fallback();}
   }
+  // In Obsidian, note-provided programs run in a worker, not in the frame's DOM.
+  // The iframe's CSP is inherited by the blob worker, so it has no outbound requests.
+  function bootWorker(host) {
+    let init, queued = false;
+    const store = new Map(), defaults = new Map();
+    const send = (type, data = {}) => host.postMessage({type, ...data});
+    const schedule = () => {if (!queued) {queued = true;Promise.resolve().then(render);}};
+    const live = {handlers:[], refs:[], get:(key, value) => {defaults.set(key, value);return store.has(key) ? store.get(key) : value;},
+      set:(key, next) => {
+        const current = store.has(key) ? store.get(key) : defaults.get(key);let value;
+        try {value = typeof next === 'function' ? next(current) : next;} catch {return;}
+        if (Object.is(value, current)) return;
+        store.set(key, value);schedule();
+        try {send('state', {key, value:JSON.parse(JSON.stringify(value))});} catch {}
+      },
+      genui:{copy:text => send('copy', {text:String(text ?? '').slice(0, 100000)}),
+        issueNewTurn:text => send('toast', {text:t('dil.wouldSend', String(text ?? '').slice(0, 120))}), openUrl:noop}};
+    const execute = (code, scope) => Function(...Object.keys(scope), code)(...Object.values(scope));
+    function render() {
+      queued = false;live.handlers.length = 0;
+      try {
+        const cards = segments(evaluate(init.dil, execute, {live})).filter(s => s.kind === 'card');
+        if (!cards[init.card]) throw Error('No matching card');
+        send('tree', {tree:cards[init.card].tree});
+      } catch (e) {send('error', {message:String(e?.message || e).slice(0, 500)});}
+    }
+    host.addEventListener('message', ({data:d}) => {
+      if (!init) {if (d?.type === 'init') {init = d;if (d.text) pageWords = d.text;render();}return;}
+      if (d?.type === 'set') {store.set(d.key, d.value);schedule();}
+      else if (d?.type === 'fire' && Number.isInteger(d.id)) {
+        try {live.handlers[d.id]?.(d.value);} catch {}
+        const changed = queued;
+        Promise.resolve().then(() => send('done', {changed, seq:d.seq}));
+      }
+    });
+  }
   // Runs inside a card frame of the HTML export: init = {frame, dil, card (index among the
   // message's cards), images:{src: url}, blocks:{invocationId: block}}. The program runs again
   // on every state change and the markup is patched in place. A state change is posted to the
   // page ({type:'dil:state'}), which passes it to the message's other cards ({type:'dil:set'}).
-  function mountLive(init, doc, host) {
+  function mountLive(init, doc, host, worker) {
     if (init.text) pageWords = init.text;
     const win = doc.defaultView, store = new Map(), defaults = new Map();
     const send = data => {try {host.postMessage(Object.assign({frame:init.frame}, data), '*');} catch {}};
@@ -1278,23 +1314,33 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
       }
     }
     // typing: the field typed into since the last drawing (see morph).
-    let queued = false, shown = false, typing = null;
+    let queued = false, shown = false, typing = null, timer, workerSeq = 0, lastInput = 0;
+    const watchdog = () => {win.clearTimeout(timer);timer = win.setTimeout(() => workerError('Card timed out'), 4000);};
+    const workerError = message => {win.clearTimeout(timer);worker.terminate();send({type:'dil:error', message});};
     const schedule = () => {if (!queued) {queued = true;Promise.resolve().then(render);}};
     const size = () => send({type:'dil:size', height:Math.ceil(root.getBoundingClientRect().height)});
+    function draw(tree) {
+      binds.clear();
+      morph(root, tree ? `<div class="dil-root live">${toHtml(tree, opts)}</div>` : '', typing);typing = null;
+      postBindings();
+      if (!shown) {shown = true;send({type:'dil:ready'});}
+      size();
+    }
     function render() {
       queued = false;live.handlers.length = 0;
       try {
-        const cards = segments(evaluate(init.dil, execute, {live})).filter(s => s.kind === 'card'), card = cards[init.card];
-        binds.clear();
-        morph(root, card ? `<div class="dil-root live">${toHtml(card.tree, opts)}</div>` : '', typing);typing = null;
-        postBindings();
-        if (!shown) {shown = true;send({type:'dil:ready'});}
-        size();
+        const cards = segments(evaluate(init.dil, execute, {live})).filter(s => s.kind === 'card');
+        draw(cards[init.card]?.tree);
       } catch (e) {if (!shown) send({type:'dil:error', message:String(e?.message || e)});}
     }
-    const fire = (el, value) => {const fn = live.handlers[Number(el.dataset.on)];if (typeof fn === 'function') try {fn(value);} catch {}};
+    const invoke = (id, value) => {
+      if (!Number.isInteger(id)) return;
+      if (worker) {lastInput = Date.now();watchdog();worker.postMessage({type:'fire', id, value, seq:++workerSeq});return;}
+      const fn = live.handlers[id];if (typeof fn === 'function') try {fn(value);} catch {}
+    };
+    const fire = (el, value) => invoke(Number(el.dataset.on), value);
     const valueOf = el => {try {return JSON.parse(el?.dataset?.value ?? 'null');} catch {return null;}};
-    const submit = form => {const fn = live.handlers[Number(form?.dataset.form)];if (typeof fn === 'function') try {fn();} catch {}};
+    const submit = form => invoke(Number(form?.dataset.form));
     root.addEventListener('click', e => {
       const sub = e.target.closest?.('button[data-submit]');
       if (sub && !sub.disabled) submit(sub.closest('[data-form]'));
@@ -1304,7 +1350,7 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
     });
     // Typing that changes nothing the card shows (1. is still 1) draws nothing: then the mark goes at
     // once, so the next drawing (a reset by Enter, say) is not taken for typing.
-    root.addEventListener('input', e => {const el = e.target;if (!el.dataset?.on || el.tagName === 'SELECT') return;typing = el;fire(el, el.type === 'range' ? Number(el.value) : el.value);if (!queued) typing = null;});
+    root.addEventListener('input', e => {const el = e.target;if (!el.dataset?.on || el.tagName === 'SELECT') return;typing = el;fire(el, el.type === 'range' ? Number(el.value) : el.value);if (!worker && !queued) typing = null;});
     root.addEventListener('change', e => {const el = e.target;if (el.tagName === 'SELECT' && el.dataset.on) fire(el, valueOf(el.options[el.selectedIndex]));});
     root.addEventListener('keydown', e => {if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('[data-on][role]') && e.target.tagName === 'DIV') {e.preventDefault();e.target.click();}});
     // Enter in a form's input submits it, as a browser does, unless its submit button is disabled.
@@ -1315,7 +1361,10 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
     });
     win.addEventListener('message', e => {
       const d = e.data;
-      if (d?.type === 'dil:set' && e.source === host) {store.set(d.key, d.value);schedule();}
+      if (d?.type === 'dil:set' && e.source === host) {
+        if (worker) {watchdog();worker.postMessage({type:'set', key:d.key, value:d.value});}
+        else {store.set(d.key, d.value);schedule();}
+      }
       else if (d?.type === 'ab:size') {const f = [...doc.querySelectorAll('iframe')].find(x => x.contentWindow === e.source);if (f) setFrameHeight(f, d.height);}
       // An AppBlock that has just loaded asks for the card's values; one may call a bound function.
       else if (d?.type === 'ab:ready' || d?.type === 'ab:call') {
@@ -1326,7 +1375,18 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
       }
     });
     if (win.ResizeObserver) new win.ResizeObserver(size).observe(root);
-    render();
+    if (worker) {
+      worker.onmessage = ({data:d}) => {
+        if (d?.type === 'tree') {win.clearTimeout(timer);try {draw(d.tree);} catch {workerError('Could not draw card');}}
+        else if (d?.type === 'done' && d.seq === workerSeq) {win.clearTimeout(timer);if (!d.changed) typing = null;}
+        else if (d?.type === 'error') workerError('Could not run card');
+        else if (d?.type === 'state') send({type:'dil:state', key:d.key, value:d.value});
+        else if (d?.type === 'toast' && Date.now()-lastInput < 1000) toast(String(d.text ?? '').slice(0, 500));
+        else if (d?.type === 'copy' && Date.now()-lastInput < 1000) {copyText(doc, String(d.text ?? '').slice(0, 100000));toast(t('dil.copied'));}
+      };
+      worker.onerror = () => workerError('Could not start card');
+      watchdog();worker.postMessage({type:'init', card:init.card, dil:init.dil, text:init.text});
+    } else render();
     return {render, store};
   }
   // A "picture list" card: every image sits alone in a row next to plain text (a title, a
@@ -1744,7 +1804,7 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
   const api = {evaluate, rescued, stateVariants, toMarkdown, tidyMarkdown,segments, isLearningViz, learningVizMarkdown, toHtml, texHtml, unknownComponents, get CARD_CSS() {return cardCss();}, pageText, withImages, pictureList, validateCardHtml, markdownText, snapshotPng, appBlocks, standaloneHtml, appBlockCaptureHtml, appBlockPreview, sandboxClient,
     // HTML export: live cards, formulas, AppBlock frames, map places, and this file's own source
     // (run again inside every card frame of the exported page).
-    LIVE_CSS, mathml, mountLive, morph, appBlockFrame, appBlockFrameHtml, setFrameHeight, copyText, placeOf, source:() => `(${dilRenderModule})(globalThis);`};
+    LIVE_CSS, mathml, mountLive, bootWorker, morph, appBlockFrame, appBlockFrameHtml, setFrameHeight, copyText, placeOf, source:() => `(${dilRenderModule})(globalThis);`};
   root.ChatExportDilRender = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

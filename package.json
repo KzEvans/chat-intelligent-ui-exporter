@@ -8,7 +8,9 @@
     "pdf-check": "node scripts/pdf-check.cjs",
     "panel-check": "node scripts/panel-check.cjs",
     "readme-shots": "node scripts/readme-shots.cjs",
-    "background-check": "node scripts/background-check.cjs"
+    "background-check": "node scripts/background-check.cjs",
+    "build:obsidian": "node scripts/build-obsidian.cjs",
+    "obsidian-check": "node scripts/obsidian-check.cjs"
   },
   "keywords": [],
   "author": "letheli710",

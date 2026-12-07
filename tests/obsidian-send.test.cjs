@@ -118,3 +118,40 @@ test('extension files hold no characters Chrome refuses to load ("isn\'t UTF-8 e
     assert.equal(bad,undefined,`${f} has U+${bad?.toString(16)}`);
   }
 });
+test('Obsidian saves live card references in place, their replay data without debug enabled, and static fallback',async()=>{
+  const {DEMO}=require('./obsidian-fixture.cjs'), render=require('../extension/dil-render.js'), vm=require('node:vm');
+  const dom=new JSDOM('<div></div>',{url:'https://chatgpt.com/c/live',runScripts:'outside-only'}),w=dom.window;
+  try {
+    const dil={code:DEMO,constants:{},fallbackMarkdown:'fallback'}, raw={title:'交互图表',current_node:'a',mapping:{a:{parent:null,children:[],message:{id:'a',author:{role:'assistant'},content:{content_type:'text',parts:['fallback']},metadata:{model_dil_v2:dil}}}}};
+    w.fetch=async path=>({ok:true,json:async()=>path==='/api/auth/session'?{accessToken:'t'}:raw});
+    w.ChatExportDilSnapshot=async d=>({segments:render.segments(render.evaluate(d,(code,scope)=>vm.runInNewContext(code,scope))).map(s=>s.kind==='card'?{...s,png:new Uint8Array([137,80,78,71]).buffer,width:300,height:120}:s)});
+    w.Blob.prototype.arrayBuffer??=function(){return new Promise(ok=>{const r=new w.FileReader();r.onload=()=>ok(r.result);r.readAsArrayBuffer(this);});};
+    const opened=[], connect=[], zipFiles=new Map();
+    w.chrome={runtime:{sendMessage:async m=>{opened.push(m);return {id:7};},onConnect:{addListener:f=>connect.push(f)}}};
+    w.URL.createObjectURL=()=> 'blob:https://chatgpt.com/test';w.URL.revokeObjectURL=()=>{};
+    w.JSZip=class{file(name,data){zipFiles.set(name,data);}async generateAsync(){return new w.Blob(['zip']);}};
+    w.localStorage.setItem('chatExport.exportKind',JSON.stringify('obsidian'));
+    for(const f of ['fast-text.js','dil-render.js','settings.js','ui-kit.js','obsidian-send.js','fast-content.js'])w.eval(fs.readFileSync(`extension/${f}`,'utf8'));
+    const s=w.document.querySelector('[data-archive-owned="fast-text"]').shadowRoot;
+    const until=async predicate=>{for(let i=0;i<150&&!predicate();i++)await new Promise(r=>setTimeout(r,5));assert.ok(predicate(),s.getElementById('status').textContent);};
+    await until(()=>!s.getElementById('preview').disabled);
+    s.getElementById('export').click();await until(()=>opened.length);
+    const [panelEnd,relayEnd]=portPair(),take=ob.receiver();let job;
+    relayEnd.onMessage.addListener(m=>{job=take(m)||job;if(job&&m.type==='end')relayEnd.postMessage({type:'received'});});
+    connect.forEach(f=>f({...panelEnd,name:`obsidian:${opened[0].job}`}));
+    await until(()=>job&&!s.getElementById('export').disabled);
+    assert.match(job.md,/卡片前的 Markdown\n\n```chat-ui/);
+    assert.match(job.md,/两张卡片之间的 Markdown\n\n```chat-ui/);
+    assert.match(job.md,/卡片后的 Markdown/);
+    const blocks=[...job.md.matchAll(/```chat-ui\n([^\n]+)\n```/g)].map(m=>JSON.parse(m[1]));
+    assert.deepEqual(blocks,[{v:1,source:'ui/chat-ui-1.json',card:0,poster:'assets/card-a-1.png'},{v:1,source:'ui/chat-ui-1.json',card:1,poster:'assets/card-a-2.png'}]);
+    const vault=folder();const result=await ob.writeJob(vault,'',job);const base=result.name;
+    assert.deepEqual(JSON.parse(await at(vault,`${base}/${blocks[0].source}`).text()).dil.code,DEMO);
+    for(const {poster} of blocks)assert.ok(at(vault,`${base}/${poster}`));
+    assert.ok(!job.files.some(f=>/^ui\/msg-/.test(f.path)), 'debug data stays off');
+    s.getElementById('kind').value='zip';s.getElementById('export').click();await until(()=>zipFiles.has('conversation.md')&&!s.getElementById('export').disabled);
+    assert.doesNotMatch(zipFiles.get('conversation.md'),/```chat-ui/);
+    assert.match(zipFiles.get('conversation.md'),/!\[交互卡片\]\(assets\/card-a-1\.png\)/);
+    assert.ok(!zipFiles.has('ui/chat-ui-1.json'));
+  } finally {dom.window.close();}
+});

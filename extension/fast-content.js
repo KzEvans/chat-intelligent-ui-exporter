@@ -758,21 +758,28 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
   const fault=stage=>globalThis.chatExportFault===stage;
   // loose: the wider recognition (image in its own box, list in a col) used only with the HTML option.
   const pictureListOf=(tree,loose=false)=>{try{if(fault('list'))throw Error('fault');return dilRender.pictureList?.(tree,{loose})||null;}catch{return null;}};
-  // Each card becomes an image, with its text folded underneath (searchable, not duplicated on screen).
+  // Native demos, maps and full embedded apps keep their existing preview-and-link behavior.
+  const canReplayCard=node=>node==null||typeof node!=='object'||(Array.isArray(node)?node.every(canReplayCard):
+    (!['__chatgptClientDefinedWidget','learning-image','map-image'].includes(node.type)&&canReplayCard(node.children)));
+  const liveFence=(source,card,poster)=>`\`\`\`chat-ui\n${JSON.stringify({v:1,source,card,...(poster?{poster}:{})})}\n\`\`\`\n\n`;
+  // Each card gets a picture and searchable text; Obsidian can also replay supported cards inline.
   // Pictures already drawn in the card are left out of the folded text.
   // Every card's outcome (table, png or text, and why a table fell back) goes into manifest.json.
   // Cards without a picture are reported once per message: how many, and the first reason.
-  async function cardMarkdown(m,assets,warnings,cards,pdf){let n=0;const parts=[],failed=[];for(const s of m.segments)parts.push(await (async()=>{
+  async function cardMarkdown(m,assets,warnings,cards,pdf,livePath){let n=0,liveIndex=0;const parts=[],failed=[];for(const s of m.segments)parts.push(await (async()=>{
+    const idx=s.kind==='card'?liveIndex++:null;
+    const live=poster=>livePath&&idx!==null&&s.tree&&canReplayCard(s.tree)?liveFence(livePath,idx,poster):'';
     let fallback;
     const html=htmlCards()&&!pdf,list=s.kind==='card'?(s.list||(html?s.looseList:null)):null;
     if(list){try{const out=await pictureTable(m,{...s,list},n+1,assets,html);cards.push({messageId:m.id,card:++n,layout:out.layout,pictures:list.length,...(out.fallback?{fallback:out.fallback}:{})});return out.md;}catch(e){fallback=e?.message||String(e);}}
-    if(s.kind!=='card'||!s.png||fault('png')){if(s.kind==='card'){cards.push({messageId:m.id,card:null,layout:'text',fallback});if(s.error)failed.push(s.error);}return s.md;}
+    if(s.kind!=='card'||!s.png||fault('png')){if(s.kind==='card'){cards.push({messageId:m.id,card:null,layout:'text',fallback});if(s.error)failed.push(s.error);}return live()+s.md;}
     cards.push({messageId:m.id,card:n+1,layout:'png',fallback});
     const path=`assets/card-${safeName(m.id)}-${++n}.png`;
     assets.push({path,blob:new Blob([s.png],{type:'image/png'}),messageId:m.id,width:s.width,height:s.height,kind:'card-image'});
     const words=squeeze(s.md.replace(/!\[[^\]]*\]\(([^)\s]+)\) ?/g,(x,u)=>m.drawnImages?.has(u)?'':x)).trim();
     const text=words?`\n\n> [!note]- ${t('md.cardText')}\n${words.split('\n').map(l=>l?`> ${l}`:'>').join('\n')}`:'';
-    return `![${t('md.card')}](${path})${text}`;
+    const picture=`![${t('md.card')}](${path})`,block=live(path);
+    return block?`${block}> [!note]- ${t('md.card')}\n> ${picture}${text}`:`${picture}${text}`;
   })());
   if(failed.length)warnings.push(`${m.id}: ${failed.length>1?t('warn.cardImagesFailed',failed.length,failed[0]):t('warn.cardImageFailed',failed[0])}`);
   return parts.filter(Boolean).join('\n\n');}
@@ -808,11 +815,12 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
       // text, no picture), ChatGPT's fallback text stands in.
       const fallbackText=escapeProseHtml()||pdf?original.mdEscaped??original.md:original.md;
       const withCards=zip&&original.segments&&(original.staticMd||original.segments.some(s=>s.kind==='card'));
-      const text=withCards?((html?htmlSegments(original):await cardMarkdown(original,assets,warnings,cards,pdf)).trim()||fallbackText):original.staticMd||fallbackText;
+      const livePath=mode==='obsidian'&&original.dil?.code&&original.segments?.some(s=>s.kind==='card'&&s.tree&&canReplayCard(s.tree)&&!(s.list||(htmlCards()&&s.looseList)))?`ui/chat-ui-${messages.length+1}.json`:null;
+      const text=withCards?((html?htmlSegments(original):await cardMarkdown(original,assets,warnings,cards,pdf,livePath)).trim()||fallbackText):original.staticMd||fallbackText;
       const md=!original.staticMd&&original.rescuedMd?`${text}\n\n${original.rescuedMd}`:text;
       // Components added by ChatGPT after this version: their text is kept, and the note says which ones.
       if(original.unknownComponents?.length)warnings.push(`${original.id}: ${t('warn.unknownComponents',original.unknownComponents.join(', '))}`);
-      if(original.dil?.code&&!original.staticMd&&original.renderError)warnings.push(`${original.id}: ${t(original.rescuedMd?'warn.renderRescued':'warn.renderFailed',original.renderError)}`);      messages.push({...original,md:withVariants(original,md).replace(/!\[[^\]]*\]\(assets\/(?!card-)[^)]+\)/g,'')});
+      if(original.dil?.code&&!original.staticMd&&original.renderError)warnings.push(`${original.id}: ${t(original.rescuedMd?'warn.renderRescued':'warn.renderFailed',original.renderError)}`);      messages.push({...original,livePath,md:withVariants(original,md).replace(/!\[[^\]]*\]\(assets\/(?!card-)[^)]+\)/g,'')});
     }
     // The shared links are made while the pictures are copied; the card that asks counts once they are found.
     shotGap=0;const search=new Promise(r=>{searched=r;});const linking=learningLinks(messages,mode,search);linking.catch(()=>{});
@@ -865,11 +873,15 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
       taken.add(path);assets.push({path,blob:f.blob,messageId:m.id,kind:'data-table'});
       const preview=api.csvTable(await f.blob.text(),10);
       m.md=m.md.split(token).join(`**${label}**${t('md.tableLinks',`[${t('md.fullCsv')}](${path})${preview.rows?t('md.tableSize',I18n.number(preview.rows),preview.cols)+(preview.rows>10?t('md.tableFirstRows'):''):''}`)}${preview.md?`\n\n${preview.md}`:''}`);}
-    const cardLinks=new Map();
+    const cardLinks=new Map(),cardImages=new Map();
     for(const f of codeFiles){const m=messages.find(x=>x.id===f.messageId),item=sandboxItems.find(x=>x.messageId===f.messageId&&x.path===f.path);
       if(f.blob)assets.push({path:f.localPath,blob:f.blob,messageId:f.messageId,kind:'code-file'});else warnings.push(`${f.messageId}: ${t(item.card?'warn.cardCodeFileFailed':'warn.codeFileFailed',f.path,f.error)}`);
       if(!f.blob)continue;
       if(!item.card){m.md=m.md.split(`](${item.link})`).join(`](${f.localPath})`);continue;}
+      if(m.livePath&&/\.(?:png|jpe?g|gif|webp)$/i.test(f.localPath)){
+        if(!cardImages.has(m))cardImages.set(m,{});
+        cardImages.get(m)[`sandbox:${f.path}`]=f.localPath;
+      }
       const name=(item.name||f.path.split('/').pop()||'file').replace(/[\\`*_[\]<&#$]/g,'\\$&');
       cardLinks.set(m,[...(cardLinks.get(m)||[]),`- [${name}](${f.localPath})`]);}
     for(const [m,links] of cardLinks)m.md+=`\n\n**${t('md.codeFiles')}**\n\n${links.join('\n')}`;
@@ -895,6 +907,12 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
       // AppBlocks hidden in the default state (e.g. behind a checkbox) are still listed.
       const hidden=blocks.filter(b=>!linked.has(b.path)).map(b=>`\n> - ${t('md.hiddenApp',b.title,`[${b.path}](${b.path})`)}`).join('');
       const record={messageId:m.id,format:'model_dil_v2',source:m.dilSource,staticMarkdown:m.staticMd??null,variants:m.variants||[],renderError:m.renderError??null,rescuedMarkdown:m.rescuedMd??null,unknownComponents:m.unknownComponents||[],appBlocks:blocks.map(({id,invocationId,title,path})=>({id,invocationId,title,path})),localAssets,dil:m.dil,contentReferences:m.contentReferences};
+      if(m.livePath){
+        // Separate from debug exports: replay only this message's DIL, without runnable AppBlocks.
+        const {code,constants,appData,requiredComponents}=m.dil;
+        const replay={format:'chat-ui-v1',dil:{code,constants,appData,requiredComponents,contentReferences:m.contentReferences},images:{...localAssets,...cardImages.get(m)},text:dilRender.pageText()};
+        assets.push({path:m.livePath,blob:new Blob([JSON.stringify(replay)],{type:'application/json'}),messageId:m.id,kind:'obsidian-ui'});
+      }
       // The raw interface data is for developers (高级 → 附带界面数据).
       if(cfg().uiFolder)assets.push({path,blob:new Blob([JSON.stringify(record,null,2)],{type:'application/json'}),messageId:m.id,kind:'ui-data'});
       // Replies that compiled to plain prose need no pointer in the note; their JSON is still saved.

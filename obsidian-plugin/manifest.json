@@ -1,0 +1,9 @@
+{
+  "id": "chat-intelligent-ui",
+  "name": "Chat Intelligent UI",
+  "version": "0.1.2",
+  "minAppVersion": "1.6.0",
+  "description": "Replay ChatGPT Intelligent UI cards inline from Chat & Intelligent UI Exporter notes.",
+  "author": "Chat Intelligent UI Exporter contributors",
+  "isDesktopOnly": true
+}

@@ -155,3 +155,61 @@ test('Obsidian saves live card references in place, their replay data without de
     assert.ok(!zipFiles.has('ui/chat-ui-1.json'));
   } finally {dom.window.close();}
 });
+
+test('the copy-adjacent button sends only its answer and prompt, with local PDF evidence and saved feedback',async()=>{
+  const dom=new JSDOM('<main></main>',{url:'https://chatgpt.com/c/turns',runScripts:'outside-only'}),w=dom.window;
+  try {
+    const ordered=[['q1','user','earlier prompt'],['a1','assistant','earlier answer'],['q2','user','selected prompt'],
+      ['a2-tools','assistant','tool image commentary'],['a2','assistant','selected answer CITATION'],['q3','user','later prompt'],['a3','assistant','later answer']];
+    const pdf='Example (ABCD1234).pdf', mapping={};
+    ordered.forEach(([id,role,body],index)=>{
+      const next=ordered[index+1]?.[0], parent=ordered[index-1]?.[0] || null;
+      const refs=id==='a2'?{content_references:[{matched_text:'CITATION',alt:'（文件：'+pdf+'）',file_name:pdf,page_number:4,quote:'An exact excerpt.'}]}:{};
+      mapping[id]={parent,children:next?[next]:[],message:{id,author:{role},content:{parts:[body]},metadata:refs}};
+    });
+    w.fetch=async path=>{
+      assert.doesNotMatch(path,/\/share\/post/);
+      return {ok:true,json:async()=>path==='/api/auth/session'?{accessToken:'test'}:{title:'Turn export',current_node:'a3',mapping}};
+    };
+    const opened=[],connections=[];
+    w.chrome={runtime:{sendMessage:async message=>{opened.push(message);return {id:7};},onConnect:{addListener:f=>connections.push(f)}}};
+    w.Blob.prototype.arrayBuffer??=function(){return new Promise(ok=>{const r=new w.FileReader();r.onload=()=>ok(r.result);r.readAsArrayBuffer(this);});};
+    w.ChatExportResident=true;
+    for(const f of ['fast-text.js','settings.js','ui-kit.js','obsidian-send.js','fast-content.js'])
+      w.eval(fs.readFileSync('extension/'+f,'utf8'));
+    const toolbar='<div><button class="native-action" data-testid="copy-turn-action-button"><svg width="20" height="20"></svg></button><button>rate</button></div>';
+    w.document.querySelector('main').innerHTML='<article data-turn="user" data-message-id="q1">'+toolbar+'</article>'+
+      '<article data-turn="assistant" data-chatgpt-search-message-ids="a1">'+toolbar+'</article>'+
+      '<article id="selected" data-turn-key="t2" data-chatgpt-search-message-ids="a2-tools a2">'+toolbar+'</article>'+
+      '<article data-turn-key="t3" data-chatgpt-search-message-ids="a3">'+toolbar+'</article>';
+    const until=async predicate=>{for(let i=0;i<150&&!predicate();i++)await new Promise(resolve=>setTimeout(resolve,5));assert.ok(predicate());};
+    const copy=w.document.querySelector('#selected [data-testid="copy-turn-action-button"]');
+    await until(()=>copy.nextElementSibling.title==='导出到 Obsidian');
+    assert.equal(w.document.querySelectorAll('button[data-archive-owned="obsidian-turn"]').length,3);
+    const button=copy.nextElementSibling, status=button.nextElementSibling;
+    assert.equal(button.className,copy.className);
+    assert.equal(status.hidden,true);
+    button.click();
+    await until(()=>opened.length);
+    assert.equal(opened[0].type,'obsidian:open');
+    const [panel,relay]=portPair(), take=ob.receiver();
+    let job;
+    relay.onMessage.addListener(message=>{job=take(message)||job;if(job&&message.type==='end')relay.postMessage({type:'received'});});
+    connections.forEach(fn=>fn({...panel,name:'obsidian:'+opened[0].job}));
+    await until(()=>job);
+    assert.match(status.textContent,/正在写进 Obsidian/);
+    for (const text of ['selected prompt','selected answer','tool image commentary',pdf]) assert.ok(job.md.includes(text),text);
+    for (const text of ['earlier prompt','earlier answer','later prompt','later answer']) assert.ok(!job.md.includes(text),text);
+    const vault=folder();
+    const saved=await ob.writeJob(vault,'ChatGPT 对话',job);
+    relay.postMessage({type:'written',path:saved.notePath,url:ob.obsidianUrl(saved.name,'Vault',saved.notePath)});
+    await until(()=>status.querySelector('a'));
+    assert.equal(status.querySelector('a').textContent,'在 Obsidian 中打开');
+    assert.match(new URL(status.querySelector('a').href).searchParams.get('file'),/^ChatGPT 对话\//);
+    const citations=await at(vault,saved.notePath.replace(/[^/]+$/,'ui/citations.json')).text();
+    assert.deepEqual(JSON.parse(citations),[{file:pdf,page:4,quote:'An exact excerpt.'}]);
+    const sidebar=w.document.querySelector('[data-archive-owned="fast-text"]').shadowRoot;
+    assert.ok([...sidebar.querySelectorAll('#list input')].every(box=>box.checked));
+    assert.ok(sidebar.host.hidden);
+  } finally {dom.window.close();}
+});

@@ -127,6 +127,47 @@
     text = text.replace(/\u0002(\d+)\u0002/g, (_, n) => put[n]);
     return animated ? text.replace(/\n*(?:\u0001\n*)+/g, '\n\n').replace(/^\n+|\n+$/g, '') : text;
   }
+  // Retain only local PDF citation evidence from message and rendered DIL citation records.
+  function pdfCitations(message) {
+    const citations=[];
+    function add(ref, name) {
+      const file=typeof name==='string' && /\.pdf$/i.test(name.trim()) ? name.trim() : '';
+      if (!file) return;
+      const explicit=ref.page_number ?? ref.pageNumber ?? ref.page;
+      const index=ref.page_index ?? ref.pageIndex;
+      const page=typeof explicit==='number' || (typeof explicit==='string' && /^\d+$/.test(explicit)) ? Number(explicit)
+        : Number.isSafeInteger(index) && index>=0 ? index+1 : undefined;
+      const quote=ref.quote ?? ref.quoted_text ?? ref.excerpt ?? ref.snippet;
+      citations.push({file,
+        ...(Number.isSafeInteger(page) && page>0 ? {page} : {}),
+        ...(typeof quote==='string' && quote.trim() ? {quote:quote.trim().slice(0,4000)} : {})});
+    }
+    for (const ref of message.contentReferences || []) {
+      if (!ref || typeof ref!=='object') continue;
+      const name=ref.file ?? ref.file_name ?? ref.filename ?? ref.name ??
+        (typeof ref.alt==='string' ? /[:\uFF1A]\s*(.+?\.pdf)[)\uFF09]?$/i.exec(ref.alt)?.[1] : undefined);
+      add(ref,name);
+      for (const item of Array.isArray(ref.items) ? ref.items : [])
+        if (item && typeof item==='object') add(item,item.file ?? item.file_name ?? item.filename ?? item.name ?? name);
+    }
+    const walk=node=>{
+      if (Array.isArray(node)) {node.forEach(walk);return;}
+      if (!node || typeof node!=='object') return;
+      if (node.type==='cite' && node.props) add(node.props,node.props.file);
+      walk(node.children);
+    };
+    for (const segment of message.segments || []) walk(segment.tree);
+    return Array.from(new Map(citations.map(cite=>[JSON.stringify(cite),cite])).values());
+  }
+  function answerSelection(messages, candidates) {
+    const ids=new Set(candidates);
+    const answer=messages.findLastIndex(m=>m.role==='assistant' && ids.has(m.id));
+    if (answer < 0) return [];
+    let question=answer-1;
+    while (question>=0 && messages[question].role==='assistant') question--;
+    return question>=0 && messages[question].role==='user'
+      ? messages.slice(question,answer+1).map(m=>m.id) : [];
+  }
   function toolImages(message) {
     const title = message.metadata?.image_gen_title, plots = message.metadata?.ada_visualizations;
     const parts = (message.content?.parts || []).filter(p => fileIdOf(p?.asset_pointer)).map(p => ({fileId:fileIdOf(p.asset_pointer), width:p.width, height:p.height, alt:title ? t('md.generatedNamed', title) : t('md.generated')}));
@@ -178,13 +219,12 @@
         normalized.md = `${chips}\n\n${normalized.md}`;normalized.mdEscaped = `${chips}\n\n${normalized.mdEscaped}`;
       }
       // A plain reply with a ChatGPT animation keeps its references: the picture is matched by its type.
-      if (!message.metadata?.model_dil_v2 && /\]\(learning:\d+\)/.test(normalized.md)) normalized.contentReferences = message.metadata?.content_references;
+      if (Array.isArray(message.metadata?.content_references)) normalized.contentReferences = message.metadata.content_references;
       if (message.metadata?.model_dil_v2) {
         // Keep everything needed to re-render the UI: the model-authored DIL
         // source, the compiled program, and embedded widgets (AppBlocks).
         normalized.dil = message.metadata.model_dil_v2;
         normalized.dilSource = (message.content?.parts || []).filter(p=>typeof p==='string').join('\n');
-        normalized.contentReferences = message.metadata.content_references || [];
       }
       const md = normalized.md || (needsAssets ? `> ${t('md.needsImages')}` : '');
       // The time and model are shown in the sidebar and, when asked, written into the Markdown.
@@ -517,7 +557,7 @@
     }
     return out;
   }
-  const api = {fileIdOf,textOf,normalizeText,applyReferences,toolImages,records,parseTree,loadConversation,shareLearning,downloadFiles,downloadSandboxFiles,dilImageUrls,downloadUrls,csvTable,markdown};
+  const api = {pdfCitations,answerSelection,fileIdOf,textOf,normalizeText,applyReferences,toolImages,records,parseTree,loadConversation,shareLearning,downloadFiles,downloadSandboxFiles,dilImageUrls,downloadUrls,csvTable,markdown};
   root.FastTextExporter = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

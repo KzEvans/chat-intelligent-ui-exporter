@@ -6,7 +6,10 @@ const output = path.join(__dirname, '..', 'releases');
 const manifest = JSON.parse(fs.readFileSync(path.join(source, 'manifest.json'), 'utf8'));
 const dir = path.join(output, manifest.id);
 function bundle() {
-  return fs.readFileSync(path.join(source, 'main.cjs'), 'utf8').replace("'__CHAT_UI_RUNTIME__'", () => JSON.stringify(render.source()));
+  const papers = fs.readFileSync(path.join(source, 'papers.cjs'), 'utf8');
+  return fs.readFileSync(path.join(source, 'main.cjs'), 'utf8')
+    .replace("require('./papers.cjs')", () => '((require) => {const module = {exports:{}};\n'+papers+'\nreturn module.exports;})(require)')
+    .replace("'__CHAT_UI_RUNTIME__'", () => JSON.stringify(render.source()));
 }
 async function build() {
   fs.mkdirSync(dir, {recursive:true});

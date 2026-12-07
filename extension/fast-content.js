@@ -9,7 +9,7 @@
   globalThis.__fastTextPanel?.remove();
   // Reloading the extension resets its isolated world but can leave the old
   // panel DOM behind. Remove it before creating the current panel.
-  document.querySelectorAll('[data-archive-owned="fast-text"],[data-archive-owned="fast-text-dock"],[data-archive-owned="fast-text-ask"]').forEach(n=>n.remove());
+  document.querySelectorAll('[data-archive-owned="fast-text"],[data-archive-owned="fast-text-dock"],[data-archive-owned="fast-text-ask"],[data-archive-owned="obsidian-turn"]').forEach(n=>n.remove());
   const dilRender=globalThis.ChatExportDilRender,api=globalThis.FastTextExporter,Settings=globalThis.ChatExportSettings,UI=globalThis.ChatExportUI,I18n=globalThis.ChatExportI18n,t=I18n.t,icon=UI.icon,esc=UI.esc;
   // One set of settings with the toolbar panel and the settings tab (chrome.storage.local, settings.js).
   const settings=Settings.open(),cfg=()=>settings.values;
@@ -804,7 +804,7 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
   async function send(message){const response=await chrome.runtime.sendMessage(message);if(response?.error)throw Error(response.error);return response;}
   // Recorded in the manifest so an export shows whether the tab went to the background.
   let hiddenDuringExport=false;document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')hiddenDuringExport=true;});
-  async function build(zip,mode){const html=mode==='html',pdf=mode==='pdf';assertCurrent();const selected=ids();if(!selected.length)throw Error(t('err.selectOne'));
+  async function build(zip,mode,selected=ids()){const html=mode==='html',pdf=mode==='pdf';assertCurrent();if(!selected.length)throw Error(t('err.selectOne'));
     // Card pictures that failed while the tab was in the background are drawn again first.
     if(zip&&!html){const n=state.messages.filter(m=>selected.includes(m.id)&&m.dil?.code&&failedCards(m)).length;if(n&&document.visibilityState==='visible'){$('status').textContent=t('status.rendering',n);await redrawCards(selected);assertCurrent();}}
     hiddenDuringExport=document.visibilityState==='hidden';const started=performance.now(),messages=[],assets=[],warnings=[],cards=[];
@@ -823,7 +823,7 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
       if(original.dil?.code&&!original.staticMd&&original.renderError)warnings.push(`${original.id}: ${t(original.rescuedMd?'warn.renderRescued':'warn.renderFailed',original.renderError)}`);      messages.push({...original,livePath,md:withVariants(original,md).replace(/!\[[^\]]*\]\(assets\/(?!card-)[^)]+\)/g,'')});
     }
     // The shared links are made while the pictures are copied; the card that asks counts once they are found.
-    shotGap=0;const search=new Promise(r=>{searched=r;});const linking=learningLinks(messages,mode,search);linking.catch(()=>{});
+    shotGap=0;const search=new Promise(r=>{searched=r;});const linking=mode==='obsidian'?Promise.resolve({how:target().share?'none':'locate',links:new Map()}):learningLinks(messages,mode,search);linking.catch(()=>{});
     try{if(zip)await attachData(messages,assets,warnings,html);
     // Only the text: what the ZIP would hold is named where it was.
     else for(const m of messages)m.md=m.md.replace(mapLink,'').replace(learningLink,'').replace(/\[((?:\\.|[^\]\\])*)\]\(attachment:[\w-]+\)/g,(_,name)=>t('md.attachmentInZip',name)).replace(/\[([^\]]*)\]\(datatable:[\w-]+\)/g,(_,label)=>t('md.tableInZip',label)).replace(/!\[[^\]]*\]\(asset:[\w-]+\)/g,()=>t('md.imageInZip')).replace(/\[([^\]]*)\]\(sandbox:\/[^)\s]+\)/g,(_,name)=>t('md.codeFileInZip',name)).replace(widgetToken,(_,id)=>t('md.appInZip',blocksOf(m).find(b=>b.invocationId===id)?.title||id));
@@ -1018,15 +1018,80 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
     $('status').replaceChildren(t('status.obsSaved'),at,'\n'+t('status.obsOpening'));if(!String(m.url).startsWith('obsidian://open?'))return;
     if(key)saveNote(key,m.url);
     obsidianState();location.href=m.url;}
-  function runObsidian(){const key=target().id;return run('obsidian',async result=>{const sender=globalThis.ChatExportObsidian;
+  async function deliverObsidian(result,{waitForWrite=false,onWritten}={}){
+    const sender=globalThis.ChatExportObsidian;
     if(!sender)throw Error(t('err.obsNoModule'));
-    const id=crypto.randomUUID();
-    const sent=new Promise((ok,reject)=>{const timer=setTimeout(()=>{obsidianJob=null;reject(Error(t('err.obsNoResponse')));},30000);
-      obsidianJob={id,connected:port=>{clearTimeout(timer);
-        port.onMessage.addListener(m=>{if(m.type==='received')ok();else if(m.type==='written')opened(m,key);});
-        port.onDisconnect.addListener(()=>reject(Error(t('err.obsClosed'))));
-        sender.sendJob(port,{meta:{title:Settings.fileBase(cfg(),{title:state.title}),source:state.url,version,exportedAt:new Date().toISOString(),warnings:result.warnings},md:result.md,files:result.assets}).catch(reject);}};});
-    await send({type:'obsidian:open',job:id});await sent;});}
+    const id=crypto.randomUUID(), key=target().id;
+    const citations=result.items.flatMap(api.pdfCitations);
+    const files=[...result.assets,{path:'ui/citations.json',blob:new Blob([JSON.stringify(citations)],{type:'application/json'})}];
+    return new Promise((resolve,reject)=>{
+      const fail=error=>{clearTimeout(timer);if(obsidianJob?.id===id)obsidianJob=null;reject(error);};
+      let timer=setTimeout(()=>fail(Error(t('err.obsNoResponse'))),30000);
+      obsidianJob={id,connected:port=>{
+        port.onMessage.addListener(m=>{
+          if(m.type==='received'){clearTimeout(timer);if(!waitForWrite)resolve();}
+          else if(m.type==='written'){clearTimeout(timer);if(onWritten)onWritten(m);else opened(m,key);resolve();}
+        });
+        port.onDisconnect.addListener(()=>fail(Error(t('err.obsClosed'))));
+        sender.sendJob(port,{meta:{title:Settings.fileBase(cfg(),{title:state.title}),source:state.url,version,exportedAt:new Date().toISOString(),warnings:result.warnings},md:result.md,files}).catch(fail);
+      }};
+      send({type:'obsidian:open',job:id}).catch(fail);
+    });
+  }
+  function runObsidian(){return run('obsidian',result=>deliverObsidian(result));}
+
+  const turnSelector='[data-turn-key],[data-testid^="conversation-turn-"],article[data-turn],[data-talvt-turn-state]';
+  const copySelector='button[data-testid="copy-turn-action-button"],button[data-testid="copy-message-button"]';
+  const answerSelector='[data-message-id],[data-dil-message-id],[data-chatgpt-search-message-ids]';
+  const turnIds=turn=>{
+    const markers=[turn,...turn.querySelectorAll(answerSelector)];
+    return markers.flatMap(node=>['data-message-id','data-dil-message-id','data-chatgpt-search-message-ids']
+      .flatMap(attr=>(node.getAttribute(attr)||'').trim().split(/\s+/))).filter(Boolean);
+  };
+  let exportingAnswer=false;
+  async function exportAnswer(button,copy,turn){
+    if(exportingAnswer)return;
+    const url=route(), candidates=turnIds(turn);
+    const status=button.nextElementSibling;
+    status.hidden=false;status.replaceChildren(t('status.obsidianWriting'));button.disabled=true;exportingAnswer=true;
+    let started=false;
+    try{
+      await settings.ready;await ensureLoaded();
+      if(!host.isConnected||route()!==url||!copy.isConnected||!turnIds(turn).some(id=>candidates.includes(id)))throw Error(t('err.switched'));
+      assertCurrent();
+      const selected=api.answerSelection(state.messages,candidates);
+      if(!selected.length)throw Error(t('err.selectOne'));
+      controller=new AbortController();busy(true);started=true;
+      const result=await build(true,'obsidian',selected);
+      assertCurrent();
+      await deliverObsidian(result,{waitForWrite:true,onWritten:m=>{
+        status.replaceChildren(t('obs.turnSaved'));
+        if(String(m.url).startsWith('obsidian://open?')){
+          const link=document.createElement('a');link.href=m.url;link.textContent=t('obs.turnOpen');status.append(' · ',link);
+        }
+      }});
+    }catch(e){status.textContent=t('obs.writeFailed',e.message);}
+    finally{if(started)busy(false);exportingAnswer=false;button.disabled=false;}
+  }
+  function installAnswerButtons(){
+    if(!host.isConnected||typeof location==='undefined'||!target().id)return;
+    for(const copy of document.querySelectorAll(copySelector)){
+      const turn=copy.closest(turnSelector)||copy.closest('article');
+      if(!turn||turn.matches('[data-turn="user"]')||!turn.querySelector(answerSelector)&&!turn.matches(answerSelector))continue;
+      if(turn.querySelector('[data-message-author-role="user"]') && !turn.querySelector('[data-message-author-role="assistant"]'))continue;
+      const existing=copy.nextElementSibling;
+      if(existing?.dataset.archiveOwned==='obsidian-turn')continue;
+      const button=document.createElement('button');
+      button.type='button';button.className=copy.className;button.dataset.archiveOwned='obsidian-turn';
+      button.title=globalThis.ChatExportLocales?.zh_CN?.['obs.turnExport'] || t('obs.turnExport');button.setAttribute('aria-label',button.title);button.innerHTML=icon('gem');
+      const glyph=button.firstElementChild,nativeGlyph=copy.querySelector('svg');
+      if(nativeGlyph&&glyph){glyph.setAttribute('class',nativeGlyph.getAttribute('class')||'');for(const attr of ['width','height']){const value=nativeGlyph.getAttribute(attr);if(value)glyph.setAttribute(attr,value);}}
+      const status=document.createElement('span');status.dataset.archiveOwned='obsidian-turn';status.setAttribute('role','status');
+      status.style.fontSize='0.75rem';status.hidden=true;
+      copy.after(button,status);
+      button.onclick=e=>{e.stopPropagation();void exportAnswer(button,copy,turn);};
+    }
+  }
   $('obsOpen').onclick=openSaved;
   $('reload').onclick=()=>load();
   // 改用多文件 beside the large-file note: the same setting as HTML 网页的形式 → ZIP.
@@ -1178,7 +1243,7 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
   function relocalize(){if(relocalizing||busyFlag||!host.isConnected||I18n.setLocale(cfg().language)===shown)return;relocalizing=true;
     const open=!host.hidden,view=$('setView').hidden?'list':'settings';
     // The old settings are taken down first: their timer and listeners went on in the removed sidebar.
-    try{panelSettings.destroy();}catch{}host.remove();dockHost.remove();globalThis.__fastTextPanel=null;mount({language:cfg().language,open,view});}
+    try{panelSettings.destroy();}catch{}answerObserver.disconnect();host.remove();dockHost.remove();globalThis.__fastTextPanel=null;mount({language:cfg().language,open,view});}
   settings.onChange((v,changed)=>{if(changed.includes('language'))relocalize();});
 
   // Reads the chat if the sidebar has not, or if it changed since; waits for a read or export in progress.
@@ -1316,6 +1381,12 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
   // After the settings are read: in another language the panel is drawn again, and only the one on
   // the page (host still connected) finds the animation, its card placed above its own buttons.
   if(resident){const go=()=>{if(host.isConnected)locateAnimation().catch(()=>{});};settings.ready.then(go,go);addEventListener('hashchange',go);}
+  const answerObserver=new MutationObserver(()=>{
+    if(!host.isConnected){answerObserver.disconnect();return;}
+    installAnswerButtons();
+  });
+  answerObserver.observe(document.body,{childList:true,subtree:true});
+  installAnswerButtons();
   theme();syncSettings();
   if(again.open)openSidebar(again.view);else if(!resident)load();
 })();

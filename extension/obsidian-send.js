@@ -10,7 +10,7 @@
   // Raw bytes per port message; base64 makes it about a third larger, well below Chrome's
   // 64 MB message limit.
   const CHUNK = 4 * 1024 * 1024;
-  const DB = 'chat-export-obsidian', STORE = 'kv';
+  const DB = 'chat-export-obsidian', STORE = 'kv', EXPORT_FOLDER = 'ChatGPT \u5bf9\u8bdd';
 
   // One file or folder name that Windows and Chrome both accept. Chrome's check (File System
   // Access, like net::IsSafePortablePathComponent) refuses with "Name is not allowed": control and
@@ -83,16 +83,23 @@
   async function writeJob(vault, folder, job, log = () => {}) {
     let dir = vault;
     for (const part of safePath(folder)) dir = await dir.getDirectoryHandle(part, {create: true});
-    const exists = async name => {try {await dir.getDirectoryHandle(name);return true;} catch {return false;}};
+    const exists = async name => {
+      try {await dir.getDirectoryHandle(name);return true;}
+      catch (e) {if (e?.name === 'TypeMismatchError') return true;if (e?.name === 'NotFoundError') return false;throw e;}
+    };
     // The title as the folder's name; if Chrome refuses it anyway (a TypeError), a plainer one.
     const bases = [safeSegment(job.meta?.title, 'ChatGPT'), plainSegment(job.meta?.title, 'ChatGPT')];let name, home;
     for (let i = 0; i < bases.length; i++) {
-      name = await uniqueName(bases[i], exists);
-      try {home = await dir.getDirectoryHandle(name, {create: true});break;}
-      catch (e) {if (e?.name !== 'TypeError' || i === bases.length - 1) throw e;log(t('obs.badName', name));}
+      try {
+        name = await uniqueName(bases[i], exists);
+        home = await dir.getDirectoryHandle(name, {create: true});
+        break;
+      } catch (e) {
+        if (e?.name !== 'TypeError' || i === bases.length - 1) throw e;
+        log(t('obs.badName', bases[i]));
+      }
     }
     const write = async (parent, file, blob) => {const writable = await (await parent.getFileHandle(file, {create: true})).createWritable();await writable.write(blob);await writable.close();};
-    await write(home, `${name}.md`, new Blob([job.md], {type: 'text/markdown'}));
     let bytes = job.md.length;const renamed = [];
     for (const f of job.files) {
       const parts = safePath(f.path);
@@ -102,6 +109,7 @@
       for (const part of parts.slice(0, -1)) parent = await parent.getDirectoryHandle(part, {create: true});
       await write(parent, parts.at(-1), f.blob);bytes += f.blob.size;log(t('obs.wrote', parts.join('/'), (f.blob.size / 1024).toFixed(0)));
     }
+    await write(home, `${name}.md`, new Blob([job.md], {type: 'text/markdown'}));
     return {name, notePath: [...safePath(folder), name, `${name}.md`].join('/'), files: job.files.length, bytes, renamed};
   }
 
@@ -154,21 +162,29 @@
     const setup = params.has('setup');let changed = false;
     if (!setup && (!tabId || !jobId)) {say(t('obs.alone'), true);return;}
 
-    let job = null, folder = null, port = null, done = false;
+    let job = null, folder = null, port = null, done = false, writing = false;
     // Before writing: the note's path as it will be (a second copy gets 「 2」); after: as written.
     // A folder alone ends in 「 /」 so it too reads as a path.
-    const notePath = () => {const name = safeSegment(job?.meta?.title, 'ChatGPT');return job ? ` / ${name} / ${name}.md` : ' /';};
+    const notePath = () => {
+      const name = safeSegment(job?.meta?.title, 'ChatGPT');
+      return job ? ' / '+EXPORT_FOLDER+' / '+name+' / '+name+'.md' : ' / '+EXPORT_FOLDER+' /';
+    };
     async function refresh() {
       folder = await loadVault().catch(() => null);
       if (!folder) {
         dest(t('obs.noFolder'), false);show('pick');
-        if (setup) {say(t('obs.setupNone'));hint(t('obs.setupHint'));}
-        else if (job) {say(t('obs.firstUse'));hint(t('obs.firstHint'));front();}
-        else say(t('obs.receiving'));
+        if (setup || job) {
+          say(setup ? t('obs.setupNone') : t('obs.firstUse',EXPORT_FOLDER));
+          hint(setup ? t('obs.setupHint',EXPORT_FOLDER) : t('obs.firstHint',EXPORT_FOLDER));
+          if (!setup) front();
+        } else say(t('obs.receiving'));
         return;
       }
       const perm = await folder.queryPermission({mode: 'readwrite'});
-      dest(`${folder.name}${notePath()}`);remember(folder.name);
+      if (perm === 'granted' && !(await isVault(folder))) {
+        dest(folder.name);show('repick');say(t('obs.firstUse',EXPORT_FOLDER),true);hint(t('obs.setupHint',EXPORT_FOLDER));front();return;
+      }
+      dest(folder.name+notePath());remember(folder.name);
       log(t('obs.permState', perm));
       if (setup) {show('repick');hint('');say(changed ? t('obs.setupDone', folder.name) : t('obs.setupNow', folder.name));return;}
       if (!job) return;
@@ -180,11 +196,16 @@
       hint(t('obs.grantHint'));
     }
     async function write() {
-      if (done) return;
+      if (done || writing) return;
+      writing = true;
       show();hint('');say(t('obs.writing'));
       try {
-        const started2 = performance.now(), result = await writeJob(folder, '', job, log);done = true;
-        const url = (await isVault(folder)) ? obsidianUrl(result.name, folder.name, result.notePath) : obsidianUrl(result.name);
+        if (!(await isVault(folder))) {await refresh();return;}
+        const started2 = performance.now();
+        const writeExport = () => writeJob(folder, EXPORT_FOLDER, job, log);
+        const result = win.navigator.locks ? await win.navigator.locks.request('obsidian-export-write',writeExport) : await writeExport();
+        done = true;
+        const url = obsidianUrl(result.name, folder.name, result.notePath);
         const warn = result.renamed.length > 0;dest(`${folder.name} / ${result.notePath.split('/').join(' / ')}`, true, url);
         say(t('obs.saved', result.files + 1, (result.bytes / 1048576).toFixed(1), ((performance.now() - started2) / 1000).toFixed(2)) + (warn ? `\n${t('obs.renamed', result.renamed.length)}\n${result.renamed.join('\n')}` : ''), warn);
         log(t('obs.done', url));
@@ -196,10 +217,12 @@
           if (!warn) setTimeout(() => win.close(), 300);
         } else win.location.href = url;
       } catch (e) {say(t('obs.writeFailed', e?.message || e), true);log(String(e?.stack || e));show('write', 'repick');front();}
+      finally {writing = false;}
     }
     async function pick() {
       try {
         const handle = await win.showDirectoryPicker({id: 'chat-export-vault', mode: 'readwrite', startIn: folder || 'documents'});
+        if (!(await isVault(handle))) {say(t('obs.firstUse',EXPORT_FOLDER),true);hint(t('obs.setupHint',EXPORT_FOLDER));return;}
         log(t('obs.picked', handle.name));await saveVault(handle);changed = true;await refresh();
       } catch (e) {if (e?.name !== 'AbortError') say(t('obs.pickFailed', e?.message || e), true);}
     }

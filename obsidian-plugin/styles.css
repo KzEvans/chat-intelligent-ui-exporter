@@ -4,3 +4,22 @@
 .chat-ui-embed [hidden] { display: none !important; }
 .chat-ui-embed .chat-ui-message { color: var(--text-muted); font-size: var(--font-smallest); }
 .chat-ui-export-backup { display: none !important; }
+.chat-ui-embed .chat-ui-poster {
+  box-sizing: border-box;
+  padding: 0.35rem;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+.theme-dark .chat-ui-embed .chat-ui-poster { filter: brightness(0.82); }
+.chat-ui-paper-panel {
+  flex: none;
+  max-height: 10rem;
+  overflow: auto;
+  padding: var(--size-4-2) var(--size-4-4);
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+}
+.chat-ui-paper-panel button { margin-inline-start: var(--size-4-2); }
+.chat-ui-paper-panel ul { margin-block: var(--size-4-1) 0; }

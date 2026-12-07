@@ -789,7 +789,7 @@ code{font-family:ui-monospace,Consolas,monospace;background:#f3f3f3;border-radiu
   function chartSvg(p, pie) {
     const {rows, xKey, series} = chartModel(p, pie), W = 640, H = Math.max(180, Math.min(480, Number(p.height) || 280));
     const color = (s, i) => safeCss(s?.color) || safeCss(s?.fill) || PALETTE[i % PALETTE.length];
-    const svg = body => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="100%" style="display:block;height:auto" font-size="12" fill="#5d5d5d">${body}</svg>`;
+    const svg = body => `<svg xmlns="http://www.w3.org/2000/svg" class="dil-chart" viewBox="0 0 ${W} ${H}" width="100%" style="display:block;height:auto" font-size="12" fill="#5d5d5d">${body}</svg>`;
     if (!rows.length || !series.length) return `<div class="widget">${escapeHtml(t('dil.chartEmptyHtml'))}</div>`;
     if (pie) {
       const s = series[0], values = rows.map(r => Math.max(0, Number(r[s.dataKey]) || 0)), total = values.reduce((a, b) => a + b, 0) || 1;
@@ -950,7 +950,8 @@ code{font-family:ui-monospace,Consolas,monospace;background:#f3f3f3;border-radiu
       switch (node.type) {
         case 'link': {const url = safeUrl(p.href || p.url);return url ? anchor(url, inline(), 'link') : inline();}
         case 'cite': {
-          if (p.file) return undefined;
+          if (p.file) return opts.citation?.(p.file)
+            ? '<span class="cite"><a href="#" data-file-citation="'+escapeHtml(p.file)+'">'+escapeHtml(p.file)+'</a></span>' : undefined;
           const items = (Array.isArray(p.items) ? p.items : []).filter(i => safeUrl(i?.url));
           if (!items.length) return '';
           const one = i => anchor(safeUrl(i.url), escapeHtml(i.label));
@@ -1302,7 +1303,8 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
     const execute = (code, scope) => Function(...Object.keys(scope), code)(...Object.values(scope));
     // Each render records what the card binds to its AppBlocks; the frames get the new values after it.
     const binds = new Map(), posted = new WeakMap();
-    const opts = {live:true, image:src => init.images?.[src] || null, math:mathml, widget:(id, p) => {if (!init.blocks?.[id]) return null;binds.set(id, p?.bind);return appBlockFrame(init.blocks[id], id);}};
+    const citationFiles = new Set(init.citationFiles);
+    const opts = {live:true, citation:file => citationFiles.has(file), image:src => init.images?.[src] || null, math:mathml, widget:(id, p) => {if (!init.blocks?.[id]) return null;binds.set(id, p?.bind);return appBlockFrame(init.blocks[id], id);}};
     const appFrames = () => [...root.querySelectorAll('iframe.ab-frame[data-invocation]')];
     function postBindings(only) {
       for (const f of only ? [only] : appFrames()) {
@@ -1342,6 +1344,12 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
     const valueOf = el => {try {return JSON.parse(el?.dataset?.value ?? 'null');} catch {return null;}};
     const submit = form => invoke(Number(form?.dataset.form));
     root.addEventListener('click', e => {
+      const citation = e.target.closest?.('a[data-file-citation]');
+      if (citation && citationFiles.has(citation.dataset.fileCitation)) {
+        e.preventDefault();
+        send({type:'dil:file-citation',file:citation.dataset.fileCitation});
+        return;
+      }
       const sub = e.target.closest?.('button[data-submit]');
       if (sub && !sub.disabled) submit(sub.closest('[data-form]'));
       const el = e.target.closest?.('[data-on]');

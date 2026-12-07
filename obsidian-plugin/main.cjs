@@ -1,5 +1,6 @@
 'use strict';
 const {Plugin, MarkdownRenderChild, TFile} = require('obsidian');
+const {PaperLinks} = require('./papers.cjs');
 // Replaced at build time with the renderer used by the extension's HTML export.
 const RUNTIME = '__CHAT_UI_RUNTIME__';
 const MODEL = /^ui\/chat-ui-[1-9]\d{0,5}\.json$/;
@@ -8,8 +9,50 @@ const ASSET = /^(?:assets|files)\/[\p{L}\p{N}_. -]+\.(?:png|jpe?g|gif|webp|svg|a
 const MAX_MODEL = 8 * 1024 * 1024, MAX_IMAGE = 16 * 1024 * 1024;
 const safeScript = text => text.replace(/<\/script/gi, '<\\/script');
 
+const FRAME_CSS = `
+html,body{margin:0;background:transparent;color-scheme:light}
+html[data-theme=dark]{color-scheme:dark}
+[data-theme=dark] .dil-root.live{color:#e8e8ea}
+[data-theme=dark] .live :is(.card,.input,.select,.select-input,.cite-list,.bq,.cb-box,.rb){
+  border-color:#55565c
+}
+[data-theme=dark] .live :is(.card,.input,.select,.select-input,.cite-list){background:#26272c;color:#e8e8ea}
+[data-theme=dark] .live :is(.codeblk,.img-ph,code,.badge,.cite,.btn-secondary,.seg-opt.on){background:#3a3b44;color:#e8e8ea}
+[data-theme=dark] .live .codeblk code{background:none}
+[data-theme=dark] .live :is(.caption,.bq,.c-secondary,.chart-data,.widget){color:#babac3}
+[data-theme=dark] .live :is(.c-tertiary,.slider-marks){color:#a7a8af}
+[data-theme=dark] .live :is(.link,.c-accent,.c-info,.btn-tone-info){color:#9ec9ff}
+[data-theme=dark] .live :is(.c-success,.b-success,.btn-tone-success){color:#9cdb9d}
+[data-theme=dark] .live :is(.c-warning,.b-warning,.btn-tone-warning){color:#ffc397}
+[data-theme=dark] .live :is(.c-danger,.b-danger,.btn-tone-danger){color:#ffa8a8}
+[data-theme=dark] .live .btn-primary{background:#bacbea;color:#212632}
+[data-theme=dark] .live :is(.btn-primary.btn-tone-success,.btn-primary.btn-tone-warning,.btn-primary.btn-tone-danger){color:#212632}
+[data-theme=dark] .live :is(.cb-box.on,.rb-dot){background:#bacbea;color:#212632}
+[data-theme=dark] .live :is(.rb.on,.cb-box.on){border-color:#bacbea}
+[data-theme=dark] .live :is(.tbl th,.tbl td,.hr){border-color:#55565c}
+[data-theme=dark] .live :is(.slider,.slider-input){background:#41434c}
+[data-theme=dark] .live :is(.slider-input,button,a):focus-visible{outline:2px solid #9ec9ff}
+[data-theme=dark] .dil-chart text{fill:#e3e3ea}
+[data-theme=dark] .dil-chart line{stroke:#555762}
+[data-theme=dark] .dil-chart path[stroke="#fff"]{stroke:#26272c}
+[data-theme=dark] .live :is([style*="background:#fff;"],[style$="background:#fff"]){background:#26272c!important}
+[data-theme=dark] .live :is([style*="background:#f9f9f9"],[style*="background:#f3f3f3"]){background:#34353e!important}
+[data-theme=dark] .live [style*="background:#def3e5"]{background:#2b4338!important}
+[data-theme=dark] .live [style*="background:#fff0f0"]{background:#4e3237!important}
+[data-theme=dark] .live [style*="background:#fdf5f1"]{background:#4b392c!important}
+[data-theme=dark] .live [style*="background:#e8f1fe"]{background:#293f55!important}
+[data-theme=dark] .live svg:not(.dil-chart) [fill="#0d0d0d"]{fill:#e3e3ea}
+[data-theme=dark] .live svg:not(.dil-chart) [stroke="#0d0d0d"]{stroke:#e3e3ea}
+.live a[data-file-citation]{text-decoration:underline;cursor:pointer}
+`;
+
 // This code, not the exported model, is loaded into an opaque-origin iframe.
 function startFrame(runtime) {
+  addEventListener('message', e => {
+    if (e.source === parent && e.data?.type === 'dil:theme') {
+      document.documentElement.dataset.theme = e.data.dark ? 'dark' : 'light';
+    }
+  });
   addEventListener('message', function boot(e) {
     if (e.source !== parent || e.data?.type !== 'dil:init') return;
     removeEventListener('message', boot);
@@ -24,7 +67,7 @@ function startFrame(runtime) {
 }
 function frameDoc(nonce) {
   const policy = `default-src 'none'; script-src 'nonce-${nonce}' 'unsafe-eval'; worker-src blob:; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`;
-  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>html,body{margin:0;background:#fff;color-scheme:light}</style><div id="root"></div><script nonce="${nonce}">${safeScript(RUNTIME)}\n(${startFrame})(${safeScript(JSON.stringify(RUNTIME))});</script>`;
+  return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><style>${FRAME_CSS}</style><div id="root"></div><script nonce="${nonce}">${safeScript(RUNTIME)}\n(${startFrame})(${safeScript(JSON.stringify(RUNTIME))});</script>`;
 }
 function readBlock(source) {
   const data = JSON.parse(source);
@@ -82,7 +125,7 @@ class Card extends MarkdownRenderChild {
   constructor(el, plugin, note, block) {super(el);Object.assign(this, {plugin, note, block});}
   onload() {this.active = true;this.show().catch(() => this.fail());}
   onunload() {this.active = false;this.dispose();}
-  dispose() {this.win?.clearTimeout(this.timer);this.win?.removeEventListener('message', this.receive);if (this.group?.delete(this) && !this.group.size) this.group.drop();this.frame?.remove();}
+  dispose() {this.themeObserver?.disconnect();this.win?.clearTimeout(this.timer);this.win?.removeEventListener('message', this.receive);if (this.group?.delete(this) && !this.group.size) this.group.drop();this.frame?.remove();}
   fail() {
     if (!this.active) return;
     this.dispose();
@@ -100,7 +143,7 @@ class Card extends MarkdownRenderChild {
     const message = this.message = doc.createElement('div');message.className = 'chat-ui-message';message.textContent = 'Loading Chat UI…';wrapper.append(message);
     if (this.block.poster) {
       const file = vault.getAbstractFileByPath(filePath(this.note, this.block.poster));
-      if (file instanceof TFile) {const poster = this.poster = doc.createElement('img');poster.alt = 'Chat UI preview';poster.hidden = true;poster.src = vault.getResourcePath(file);wrapper.append(poster);}
+      if (file instanceof TFile) {const poster = this.poster = doc.createElement('img');poster.alt = 'Chat UI preview';poster.className = 'chat-ui-poster';poster.hidden = true;poster.src = vault.getResourcePath(file);wrapper.append(poster);}
     }
     const path = filePath(this.note, this.block.source), file = vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile) || file.stat.size > MAX_MODEL) return this.fail();
@@ -111,6 +154,10 @@ class Card extends MarkdownRenderChild {
     if (model?.format !== 'chat-ui-v1' || typeof model.dil?.code !== 'string' || !model.dil.code) return this.fail();
     const images = await loadImages(model, this.note, vault);
     if (!this.active) return;
+    const papers = this.plugin.papers, exported = vault.getAbstractFileByPath(this.note);
+    if (papers.sidecar(exported) && !papers.states.has(this.note)) await papers.run(exported);
+    if (!this.active) return;
+    const targets = papers.states.get(this.note)?.targets;
     const group = this.group = this.plugin.group(el, path), frame = this.frame = doc.createElement('iframe');
     frame.title = 'Chat Intelligent UI';frame.setAttribute('sandbox', 'allow-scripts');frame.style.height = '1px';frame.style.visibility = 'hidden';
     const nonce = Array.from(win.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
@@ -118,19 +165,25 @@ class Card extends MarkdownRenderChild {
     const startTimer = () => {win.clearTimeout(this.timer);this.timer = win.setTimeout(() => this.fallback(), 8000);};
     const sync = (key, value) => frame.contentWindow?.postMessage({type:'dil:set', key, value}, '*');
     this.sync = sync;
+    const setTheme = () => frame.contentWindow?.postMessage({type:'dil:theme', dark:doc.body.classList.contains('theme-dark')}, '*');
+    this.themeObserver = new win.MutationObserver(setTheme);
+    this.themeObserver.observe(doc.body,{attributes:true,attributeFilter:['class']});
+
     this.receive = e => {
       if (e.source !== frame.contentWindow || e.origin !== 'null') return;
       const d = e.data;
       if (d?.type === 'dil:hello') {
         // Obsidian can detach and reattach a note section as it scrolls. The iframe then
         // starts a new document, even if the MarkdownRenderChild is still the same.
-        sent = true;ready = false;startTimer();
-        frame.contentWindow.postMessage({type:'dil:init', card:this.block.card, dil:model.dil, images, text:model.text}, '*');
+        sent = true;ready = false;startTimer();setTheme();
+        frame.contentWindow.postMessage({type:'dil:init', card:this.block.card, dil:model.dil, images, text:model.text, citationFiles:[...targets?.keys() || []]}, '*');
         for (const [key, value] of group.state) sync(key, value);
       } else if (d?.type === 'dil:ready' && sent) ready = true;
       else if (d?.type === 'dil:size' && ready && typeof d.height === 'number' && Number.isFinite(d.height) && d.height > 0) {
         win.clearTimeout(this.timer);message.hidden = true;if (this.poster) this.poster.hidden = true;
         frame.style.height = `${Math.min(2400, Math.ceil(d.height))}px`;frame.style.visibility = '';
+      } else if (d?.type === 'dil:file-citation' && ready && targets?.has(d.file)) {
+        void papers.openCitation(targets.get(d.file),this.note).catch(console.error);
       } else if (d?.type === 'dil:error') this.fail();
       else if (d?.type === 'dil:state' && ready && typeof d.key === 'string' && d.key.length <= 256 && (group.state.has(d.key) || group.state.size < 256)) {
         let value;try {const json = JSON.stringify(d.value);if (json?.length > 64000) return;value = JSON.parse(json);} catch {return;}
@@ -146,6 +199,8 @@ class Card extends MarkdownRenderChild {
 module.exports = class ChatIntelligentUI extends Plugin {
   onload() {
     this.groups = new WeakMap();
+    this.papers = new PaperLinks(this);
+    this.papers.start();
     let lastText, sections;
     this.registerMarkdownPostProcessor((el, ctx) => {
       if (!(el.matches('.callout[data-callout="note"]') || (el.children.length === 1 && el.firstElementChild?.matches('.callout[data-callout="note"]')))) return;
@@ -162,6 +217,7 @@ module.exports = class ChatIntelligentUI extends Plugin {
       catch {el.textContent = 'Invalid chat-ui block / 无效的交互卡片配置';}
     });
   }
+  onunload() {this.papers.stop();}
   group(el, path) {
     const view = el.closest('.markdown-preview-view, .markdown-source-view') || el.ownerDocument;
     let groups = this.groups.get(view);

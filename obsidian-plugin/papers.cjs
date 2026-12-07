@@ -9,6 +9,7 @@ const sourceKey = name => /\(([A-Z0-9]{8})\)\.pdf$/i.exec(name)?.[1].toUpperCase
 const positivePage = value => Number.isSafeInteger(value) && value > 0;
 const normalized = value => String(value ?? '').normalize('NFC').trim();
 const quoteText = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+const matchText = value => String(value ?? '').replace(/<[^>]+>/g, '').normalize('NFKC').toLowerCase().replace(/[\s\u00a0]+/g, ' ').trim();
 const fileName = path => path.slice(path.lastIndexOf('/') + 1);
 const linkTarget = value => typeof value === 'string' ? value.replace(/^\[\[|\]\]$/g, '').split(/[|#]/)[0].trim() : '';
 const safeTarget = value => !/[[\]|#\r\n]/.test(value);
@@ -112,6 +113,7 @@ class PaperLinks {
     this.pending = new Map();
     this.panels = new Map();
     this.readerWatches = new Set();
+    this.moving = new Set();
   }
 
   start() {
@@ -143,8 +145,21 @@ class PaperLinks {
       refresh();
     };
     plugin.registerEvent(metadataCache.on('resolved',checkNewExports));
+    plugin.registerEvent(vault.on('create', created => {
+      if (!(created instanceof TFile) || !created.path.endsWith('/' + SIDECAR)) return;
+      if (!created.path.startsWith(EXPORTS) && !created.path.startsWith(PAPERS)) return;
+      const dir = created.path.slice(0, -(SIDECAR.length + 1));
+      const base = dir.slice(dir.lastIndexOf('/') + 1);
+      const note = vault.getAbstractFileByPath(dir + '/' + base + '.md');
+      if (note instanceof TFile && !this.states.has(note.path) && !this.moving.has(note.path)) {
+        void this.run(note);
+      }
+    }));
     plugin.registerEvent(vault.on('delete',file=>{this.states.delete(file.path);refresh();}));
-    plugin.registerEvent(vault.on('rename',(file,oldPath)=>{this.states.delete(oldPath);refresh();}));
+    plugin.registerEvent(vault.on('rename',(file,oldPath)=>{
+      if (this.moving.has(oldPath)) return;
+      this.states.delete(oldPath);refresh();
+    }));
     const listen = doc => plugin.registerDomEvent(doc,'click',event=>this.followCitation(event),true);
     listen(document);
     plugin.registerEvent(workspace.on('window-open',(_win, opened)=>listen(opened.doc)));
@@ -158,17 +173,20 @@ class PaperLinks {
   }
 
   sidecar(file) {
-    if (!(file instanceof TFile) || file.extension !== 'md' || !file.path.startsWith(EXPORTS)) return null;
-    const relative = file.path.slice(EXPORTS.length).split('/');
-    if (relative.length !== 2 || relative[1] !== relative[0]+'.md') return null;
-    const sidecar = this.app.vault.getAbstractFileByPath(file.path.slice(0,-relative[1].length)+SIDECAR);
+    if (!(file instanceof TFile) || file.extension !== 'md') return null;
+    if (!file.path.startsWith(EXPORTS) && !file.path.startsWith(PAPERS)) return null;
+    const parts = file.path.split('/');
+    if (parts.length < 3) return null;
+    const name = parts.at(-1), dir = parts.at(-2);
+    if (name !== dir + '.md') return null;
+    const sidecar = this.app.vault.getAbstractFileByPath(file.path.slice(0, -name.length) + SIDECAR);
     return sidecar instanceof TFile ? sidecar : null;
   }
 
   papers() {
     const {vault, metadataCache} = this.app;
     return vault.getMarkdownFiles().filter(file=>{
-      if (!file.path.startsWith(PAPERS)) return false;
+      if (!file.path.startsWith(PAPERS) || this.sidecar(file)) return false;
       const fm = metadataCache.getFileCache(file)?.frontmatter;
       return fm && (fm.type === 'paper' || fm.source_pdf || fm.zotero_attachment);
     });
@@ -191,9 +209,16 @@ class PaperLinks {
     const path = file.path;
     const task = this.process(file, manual).then(result=>{
       if (!result || this.stopped) return;
-      this.states.set(path, result);
+      const finalPath = result.path || file.path || path;
+      if (finalPath !== path) this.states.delete(path);
+      this.states.set(finalPath, result);
       this.refreshPanels();
-      if (showNotice) new Notice(result.paper ? '已更新论文关联与 PDF 出处' : '请选择要关联的论文');
+      if (showNotice) {
+        const message = result.moved
+          ? '已关联论文并移至 ' + result.moved
+          : result.paper ? '已更新论文关联与 PDF 出处' : '请选择要关联的论文';
+        new Notice(message);
+      }
     }).catch(error=>{
       this.states.set(path, {error:true});
       this.refreshPanels();
@@ -204,6 +229,48 @@ class PaperLinks {
     return task;
   }
 
+  async moveToPaperFolder(file, paper) {
+    const {vault, fileManager} = this.app;
+    const paperDir = paper.path.includes('/') ? paper.path.slice(0, paper.path.lastIndexOf('/')) : '';
+    if (!paperDir || !paperDir.startsWith(PAPERS.slice(0, -1))) return {path: file.path, moved: null};
+    const exportDir = file.path.slice(0, file.path.lastIndexOf('/'));
+    const currentParent = exportDir.includes('/') ? exportDir.slice(0, exportDir.lastIndexOf('/')) : '';
+    if (currentParent === paperDir) return {path: file.path, moved: null};
+    const folder = file.parent || vault.getAbstractFileByPath(exportDir);
+    if (!folder) return {path: file.path, moved: null};
+    const rename = (item, dest) => typeof fileManager?.renameFile === 'function'
+      ? fileManager.renameFile(item, dest)
+      : typeof vault.rename === 'function' ? vault.rename(item, dest) : null;
+    const baseName = exportDir.slice(exportDir.lastIndexOf('/') + 1);
+    let targetName = baseName;
+    for (let n = 2; vault.getAbstractFileByPath(paperDir + '/' + targetName); n++) {
+      targetName = baseName + ' ' + n;
+    }
+    const targetDir = paperDir + '/' + targetName;
+    const oldNotePath = file.path;
+    const oldSidecarPath = exportDir + '/' + SIDECAR;
+    this.moving.add(oldNotePath);
+    this.moving.add(oldSidecarPath);
+    this.moving.add(exportDir);
+    try {
+      const moved = rename(folder, targetDir);
+      if (!moved) return {path: oldNotePath, moved: null};
+      await moved;
+      let finalPath = targetDir + '/' + baseName + '.md';
+      if (targetName !== baseName) {
+        const renamedPath = targetDir + '/' + targetName + '.md';
+        const noteFile = vault.getAbstractFileByPath(finalPath) || file;
+        const r2 = rename(noteFile, renamedPath);
+        if (r2) {await r2; finalPath = renamedPath;}
+      }
+      return {path: finalPath, moved: paperDir};
+    } finally {
+      this.moving.delete(oldNotePath);
+      this.moving.delete(oldSidecarPath);
+      this.moving.delete(exportDir);
+    }
+  }
+
   async process(file, manual) {
     const {vault, metadataCache, fileManager} = this.app;
     const marker = this.sidecar(file);
@@ -212,26 +279,66 @@ class PaperLinks {
     const raw = JSON.parse(evidenceText);
     if (!Array.isArray(raw)) return;
     const evidence = raw.filter(cite=>typeof cite?.file === 'string' && /\.pdf$/i.test(cite.file));
-    const names = citationsIn(original);
-    for (const cite of evidence) names.add(sourceName(cite.file));
+    const directNames = citationsIn(original);
+    const contextNames = new Set();
+    for (const cite of evidence) {
+      const name = sourceName(cite.file);
+      if (cite.context) contextNames.add(name);
+      else directNames.add(name);
+    }
+    const names = new Set([...directNames, ...contextNames]);
     const pdfs = vault.getFiles().filter(pdf=>pdf.path.startsWith(PDFS) && pdf.extension.toLowerCase() === 'pdf');
     const papers = this.papers();
     const sourcePdf = note => {
       const link = linkTarget(metadataCache.getFileCache(note)?.frontmatter?.source_pdf);
       return pdfs.find(pdf=>pdf.path===link) ?? (link ? metadataCache.getFirstLinkpathDest(link,note.path) : null);
     };
-    const matches = new Set(), sources = new Map();
+    const sources = new Map();
     for (const name of names) {
       const key = sourceKey(name);
       const byName = pdfs.filter(pdf=>normalized(fileName(pdf.path)) === name);
       const candidates = byName.length ? byName : key ? pdfs.filter(pdf=>sourceKey(pdf.path) === key) : [];
       const chosen = manual ? sourcePdf(manual)?.path : undefined;
       const pdf = candidates.length === 1 ? candidates[0] : candidates.find(item=>item.path === chosen);
-      if (pdf) {
-        sources.set(name,pdf);
+      if (pdf) sources.set(name, pdf);
+    }
+    const matchByPdfNames = pdfNames => {
+      const found = new Set();
+      for (const name of pdfNames) {
+        const key = sourceKey(name), pdf = sources.get(name);
         for (const note of papers) {
-          const attachment = normalized(metadataCache.getFileCache(note)?.frontmatter?.zotero_attachment).toUpperCase();
-          if (sourcePdf(note)?.path === pdf.path || (key && key === attachment)) matches.add(note);
+          const fm = metadataCache.getFileCache(note)?.frontmatter;
+          const attachment = normalized(fm?.zotero_attachment).toUpperCase();
+          const rawLink = linkTarget(fm?.source_pdf);
+          const notePdfName = rawLink ? normalized(fileName(rawLink)) : '';
+          const notePdfKey = notePdfName ? sourceKey(notePdfName) : undefined;
+          if ((pdf && sourcePdf(note)?.path === pdf.path)
+            || (key && (key === attachment || key === notePdfKey))
+            || (notePdfName && notePdfName === name)) {
+            found.add(note);
+          }
+        }
+      }
+      return found;
+    };
+    let matches = matchByPdfNames(directNames);
+    if (!matches.size && contextNames.size) matches = matchByPdfNames(contextNames);
+    if (!matches.size) {
+      const haystack = matchText(original);
+      if (haystack) {
+        const byDoi = new Set();
+        for (const note of papers) {
+          const doi = String(metadataCache.getFileCache(note)?.frontmatter?.doi || '').trim().toLowerCase();
+          if (/^10\.\d{4,9}\/\S+/.test(doi) && haystack.includes(doi)) byDoi.add(note);
+        }
+        if (byDoi.size) matches = byDoi;
+        else {
+          const byTitle = new Set();
+          for (const note of papers) {
+            const title = matchText(metadataCache.getFileCache(note)?.frontmatter?.title);
+            if (title.length >= 15 && haystack.includes(title)) byTitle.add(note);
+          }
+          if (byTitle.size) matches = byTitle;
         }
       }
     }
@@ -244,7 +351,7 @@ class PaperLinks {
     };
     for (const [name,pdf] of sources) {
       if (!safeTarget(pdf.path) || !safeTarget(name)) continue;
-      const refs = evidence.filter(cite=>sourceName(cite.file) === name);
+      const refs = evidence.filter(cite=>!cite.context && sourceName(cite.file) === name);
       const locations = [];
       for (const ref of refs) {
         const page = positivePage(ref.page) ? ref.page : undefined;
@@ -279,7 +386,13 @@ class PaperLinks {
     if (paper && this.linkedPaper(file,papers) !== paper && this.sidecar(file) && !this.stopped) {
       await fileManager.processFrontMatter(file,fm=>{fm.paper = '[['+paper.path.replace(/\.md$/i,'')+']]';});
     }
-    return {paper:paper?.path, ambiguous:matches.size > 1, targets};
+    let finalPath = file.path, moved = null;
+    if (paper && this.sidecar(file) && !this.stopped) {
+      const relocated = await this.moveToPaperFolder(file, paper);
+      finalPath = relocated.path;
+      moved = relocated.moved;
+    }
+    return {paper:paper?.path, ambiguous:matches.size > 1, targets, path:finalPath, moved};
   }
 
   async workbenchDocument(pdf) {
@@ -311,8 +424,8 @@ class PaperLinks {
       const {file,containerEl} = leaf.view;
       if (!file) continue;
       const state = this.states.get(file.path);
-      const notes = file.path.startsWith(PAPERS) ? vault.getMarkdownFiles().filter(note=>{
-        if (!note.path.startsWith(EXPORTS)) return false;
+      const notes = file.path.startsWith(PAPERS) && !this.sidecar(file) ? vault.getMarkdownFiles().filter(note=>{
+        if (note === file || (!note.path.startsWith(EXPORTS) && !note.path.startsWith(PAPERS))) return false;
         const target = linkTarget(metadataCache.getFileCache(note)?.frontmatter?.paper);
         return target && (target+'.md' === file.path || target === file.path ||
           metadataCache.getFirstLinkpathDest(target,note.path) === file);

@@ -1022,7 +1022,8 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
     const sender=globalThis.ChatExportObsidian;
     if(!sender)throw Error(t('err.obsNoModule'));
     const id=crypto.randomUUID(), key=target().id;
-    const citations=result.items.flatMap(api.pdfCitations);
+    const cited=result.items.flatMap(api.pdfCitations),named=new Set(cited.map(c=>c.file));
+    const citations=[...cited,...api.paperContext(state.messages).filter(file=>!named.has(file)).map(file=>({file,context:true}))];
     const files=[...result.assets,{path:'ui/citations.json',blob:new Blob([JSON.stringify(citations)],{type:'application/json'})}];
     return new Promise((resolve,reject)=>{
       const fail=error=>{clearTimeout(timer);if(obsidianJob?.id===id)obsidianJob=null;reject(error);};
@@ -1040,12 +1041,12 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
   }
   function runObsidian(){return run('obsidian',result=>deliverObsidian(result));}
 
-  const turnSelector='[data-turn-key],[data-testid^="conversation-turn-"],article[data-turn],[data-talvt-turn-state]';
+  const turnSelector='[data-turn-key],[data-testid^="conversation-turn-"],article[data-turn],[data-talvt-turn-state],[data-turn-id]';
   const copySelector='button[data-testid="copy-turn-action-button"],button[data-testid="copy-message-button"]';
-  const answerSelector='[data-message-id],[data-dil-message-id],[data-chatgpt-search-message-ids]';
+  const answerSelector='[data-message-id],[data-dil-message-id],[data-chatgpt-search-message-ids],[data-response-body],[data-chatgpt-selection-message-id],[data-message-author-role="assistant"]';
   const turnIds=turn=>{
     const markers=[turn,...turn.querySelectorAll(answerSelector)];
-    return markers.flatMap(node=>['data-message-id','data-dil-message-id','data-chatgpt-search-message-ids']
+    return markers.flatMap(node=>['data-message-id','data-dil-message-id','data-chatgpt-search-message-ids','data-response-body','data-chatgpt-selection-message-id']
       .flatMap(attr=>(node.getAttribute(attr)||'').trim().split(/\s+/))).filter(Boolean);
   };
   let exportingAnswer=false;
@@ -1057,7 +1058,7 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
     let started=false;
     try{
       await settings.ready;await ensureLoaded();
-      if(!host.isConnected||route()!==url||!copy.isConnected||!turnIds(turn).some(id=>candidates.includes(id)))throw Error(t('err.switched'));
+      if(!host.isConnected||route()!==url||!turn.isConnected||!turnIds(turn).some(id=>candidates.includes(id)))throw Error(t('err.switched'));
       assertCurrent();
       const selected=api.answerSelection(state.messages,candidates);
       if(!selected.length)throw Error(t('err.selectOne'));
@@ -1065,7 +1066,8 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
       const result=await build(true,'obsidian',selected);
       assertCurrent();
       await deliverObsidian(result,{waitForWrite:true,onWritten:m=>{
-        status.replaceChildren(t('obs.turnSaved'));
+        const where=String(m.path||'').split('/').slice(1,-2);
+        status.replaceChildren(t('obs.turnSaved')+(where.length?' → '+where.at(-1):''));status.title=where.join('/');
         if(String(m.url).startsWith('obsidian://open?')){
           const link=document.createElement('a');link.href=m.url;link.textContent=t('obs.turnOpen');status.append(' · ',link);
         }
@@ -1073,23 +1075,83 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
     }catch(e){status.textContent=t('obs.writeFailed',e.message);}
     finally{if(started)busy(false);exportingAnswer=false;button.disabled=false;}
   }
+  // The row of buttons under each answer (复制 / 朗读 / 分享 / …): found from any of its buttons,
+  // whether identified by data-testid or by aria-label (ChatGPT 2026-11 dropped several testids).
+  // Tooltip wrappers around a button (a <span> with only that button) are stepped over, so the new
+  // button sits in the row itself, right after 复制.
+  const actionSelector=copySelector+',button[data-testid$="-turn-action-button"]';
+  const copyLabelRe=/^(?:copy|copy message|copy response|\u590d\u5236|\u590d\u5236\u56de\u590d|\u590d\u5236\u56de\u7b54|\u8907\u88fd|\u30b3\u30d4\u30fc|\ubcf5\uc0ac|copiar|copier|kopieren|\u043a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c)$/i;
+  const actionLabelRe=/^(?:copy|copy message|copy response|read aloud|share|more actions|good response|bad response|branch in new chat|\u590d\u5236|\u590d\u5236\u56de\u590d|\u590d\u5236\u56de\u7b54|\u8907\u88fd|\u6717\u8bfb|\u5927\u58f0\u6717\u8bfb|\u5206\u4eab|\u5171\u4eab|\u66f4\u591a\u64cd\u4f5c|\u66f4\u591a|\u8d5e|\u8e29|\u6709\u5e2e\u52a9|\u6ca1\u6709\u5e2e\u52a9|\u30b3\u30d4\u30fc|\u8aad\u307f\u4e0a\u3052|\u5171\u6709|\ubcf5\uc0ac|\uc18c\ub9ac \ub0b4\uc5b4 \uc77d\uae30|\uacf5\uc720|copiar|leer en voz alta|compartir|copier|lire \u00e0 haute voix|partager|kopieren|vorlesen|teilen|\u043a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c|\u043f\u0440\u043e\u0447\u0438\u0442\u0430\u0442\u044c \u0432\u0441\u043b\u0443\u0445|\u043f\u043e\u0434\u0435\u043b\u0438\u0442\u044c\u0441\u044f)$/i;
+  const rowItem=(button,turn)=>{let item=button;
+    while(item.parentElement&&item.parentElement!==turn&&item.parentElement.children.length===1)item=item.parentElement;
+    return item;};
+  const buttonLabel=b=>(b.getAttribute('aria-label')||b.getAttribute('title')||'').trim();
+  const isCopyButton=b=>b.matches(copySelector)||copyLabelRe.test(buttonLabel(b));
+  const isTurnAction=b=>{
+    if(b.dataset.archiveOwned==='obsidian-turn')return false;
+    if(b.closest('pre,code,form,[contenteditable="true"],[data-message-author-role="user"],[data-turn="user"]'))return false;
+    if(b.matches(actionSelector))return true;
+    const label=buttonLabel(b);
+    return !!(label&&actionLabelRe.test(label)&&b.querySelector('svg')&&!b.textContent.trim());
+  };
+  const findActionAnchors=turn=>[...turn.querySelectorAll('button')].filter(isTurnAction);
+  const pickActionTarget=(turn,anchors)=>{
+    const bars=new Map();
+    for(const btn of anchors){
+      const item=rowItem(btn,turn),bar=item.parentElement;
+      if(!bar)continue;
+      if(!bars.has(bar))bars.set(bar,[]);
+      bars.get(bar).push({btn,item,bar});
+    }
+    const list=[...bars.values()];
+    if(!list.length)return null;
+    const chosen=list.findLast(entries=>entries.some(e=>!isCopyButton(e.btn)))
+      || list.findLast(entries=>entries.length>1)
+      || list.at(-1);
+    return chosen.find(e=>isCopyButton(e.btn))||chosen[0];
+  };
   function installAnswerButtons(){
-    if(!host.isConnected||typeof location==='undefined'||!target().id)return;
-    for(const copy of document.querySelectorAll(copySelector)){
-      const turn=copy.closest(turnSelector)||copy.closest('article');
-      if(!turn||turn.matches('[data-turn="user"]')||!turn.querySelector(answerSelector)&&!turn.matches(answerSelector))continue;
-      if(turn.querySelector('[data-message-author-role="user"]') && !turn.querySelector('[data-message-author-role="assistant"]'))continue;
-      const existing=copy.nextElementSibling;
-      if(existing?.dataset.archiveOwned==='obsidian-turn')continue;
+    if(!host.isConnected||typeof location==='undefined'||typeof document==='undefined'||!document||!target().id)return;
+    const turns=new Set();
+    for(const el of document.querySelectorAll(turnSelector))turns.add(el);
+    for(const el of document.querySelectorAll('article'))turns.add(el);
+    for(const anchor of document.querySelectorAll(actionSelector)){
+      const tEl=anchor.closest(turnSelector)||anchor.closest('article');
+      if(tEl)turns.add(tEl);
+    }
+    const seenBars=new Set();
+    for(const turn of turns){
+      if(!rendered(turn))continue;
+      if(turn.matches('[data-turn="user"]'))continue;
+      if(!turn.querySelector(answerSelector)&&!turn.matches(answerSelector))continue;
+      if(turn.querySelector('[data-message-author-role="user"]')&&!turn.querySelector('[data-message-author-role="assistant"]'))continue;
+      if(turn.querySelector('button[data-archive-owned="obsidian-turn"]'))continue;
+      const anchors=findActionAnchors(turn);
+      const picked=pickActionTarget(turn,anchors);
+      if(!picked)continue;
+      const {btn:copy,item,bar}=picked;
+      if(seenBars.has(bar)||bar.querySelector('button[data-archive-owned="obsidian-turn"]'))continue;
+      seenBars.add(bar);
       const button=document.createElement('button');
       button.type='button';button.className=copy.className;button.dataset.archiveOwned='obsidian-turn';
-      button.title=globalThis.ChatExportLocales?.zh_CN?.['obs.turnExport'] || t('obs.turnExport');button.setAttribute('aria-label',button.title);button.innerHTML=icon('gem');
-      const glyph=button.firstElementChild,nativeGlyph=copy.querySelector('svg');
-      if(nativeGlyph&&glyph){glyph.setAttribute('class',nativeGlyph.getAttribute('class')||'');for(const attr of ['width','height']){const value=nativeGlyph.getAttribute(attr);if(value)glyph.setAttribute(attr,value);}}
+      button.title=globalThis.ChatExportLocales?.zh_CN?.['obs.turnExport'] || t('obs.turnExport');button.setAttribute('aria-label',button.title);
+      const nativeGlyph=copy.querySelector('svg');
+      const innerWrap=nativeGlyph&&nativeGlyph.parentElement&&nativeGlyph.parentElement!==copy?nativeGlyph.parentElement:null;
+      if(innerWrap){
+        const clone=innerWrap.cloneNode(false);clone.removeAttribute('id');clone.removeAttribute('data-testid');clone.innerHTML=icon('gem');
+        button.append(clone);
+      }else{
+        button.innerHTML=icon('gem');
+      }
+      const glyph=button.querySelector('svg');
+      if(nativeGlyph&&glyph){
+        const cls=nativeGlyph.getAttribute('class');if(cls)glyph.setAttribute('class',cls);
+        for(const attr of ['width','height']){const value=nativeGlyph.getAttribute(attr);if(value)glyph.setAttribute(attr,value);}
+      }
       const status=document.createElement('span');status.dataset.archiveOwned='obsidian-turn';status.setAttribute('role','status');
-      status.style.fontSize='0.75rem';status.hidden=true;
-      copy.after(button,status);
-      button.onclick=e=>{e.stopPropagation();void exportAnswer(button,copy,turn);};
+      status.style.cssText='font-size:0.75rem;align-self:center;white-space:nowrap';status.hidden=true;
+      item.after(button,status);
+      button.onclick=e=>{e.stopPropagation();void exportAnswer(button,button,turn);};
     }
   }
   $('obsOpen').onclick=openSaved;
@@ -1381,9 +1443,13 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
   // After the settings are read: in another language the panel is drawn again, and only the one on
   // the page (host still connected) finds the animation, its card placed above its own buttons.
   if(resident){const go=()=>{if(host.isConnected)locateAnimation().catch(()=>{});};settings.ready.then(go,go);addEventListener('hashchange',go);}
+  // ChatGPT redraws the rows while it answers and as the chat scrolls: put the button back, once per frame.
+  let answerQueued=false;
   const answerObserver=new MutationObserver(()=>{
-    if(!host.isConnected){answerObserver.disconnect();return;}
-    installAnswerButtons();
+    if(!host.isConnected||typeof document==='undefined'||!document){answerObserver.disconnect();return;}
+    if(answerQueued)return;answerQueued=true;
+    const run=()=>{answerQueued=false;if(host.isConnected&&typeof document!=='undefined'&&document)installAnswerButtons();};
+    typeof requestAnimationFrame==='function'&&document.visibilityState!=='hidden'?requestAnimationFrame(run):setTimeout(run,50);
   });
   answerObserver.observe(document.body,{childList:true,subtree:true});
   installAnswerButtons();

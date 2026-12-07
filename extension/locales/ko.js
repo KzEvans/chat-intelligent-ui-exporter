@@ -562,6 +562,7 @@
   'obs.saved': '저장했습니다.\n파일 {0}개, {1} MB, {2}초.',
   'obs.renamed': '파일 {0}개의 이름이 바뀌어 노트의 링크가 맞지 않을 수 있습니다:',
   'obs.done': '완료: {0}',
+  'obs.paperFolder': '해당 논문 노트를 찾음: {0}에 저장',
   'obs.writeFailed': '쓰기 실패: {0}',
   'obs.picked': '{0} 선택함',
   'obs.pickFailed': '폴더를 고르지 못했습니다: {0}',

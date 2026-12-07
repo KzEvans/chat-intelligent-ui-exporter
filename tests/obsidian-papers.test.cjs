@@ -172,3 +172,128 @@ test('explicit pages produce PDF page links even without a parsed document',asyn
     assert.equal(note.text,'[['+pdf.path+'#page=9|'+name+']] [['+conflict.path+'|'+other+']]');
   } finally {f.papers.stop();f.window.close();}
 });
+
+test('auto-moves export folder to matched paper directory, handles collisions, and keeps panel/sidecar working',async()=>{
+  const window = new JSDOM('<main></main>').window;
+  const files = new Map(), folders = new Map(), events = new Map(), notices = [], leaves = {markdown:[],pdf:[]};
+  let start, modal;
+  class TFile {}
+  class TFolder {constructor(path){this.path=path;}}
+  class SuggestModal {setPlaceholder(){} open(){modal=this;}}
+  class Notice {constructor(text){notices.push(text);}}
+  const module = {exports:{}};
+  const requireObsidian = name => name === 'obsidian' ? {TFile,SuggestModal,Notice} : require(name);
+  new Function('require','module','document',fs.readFileSync('obsidian-plugin/papers.cjs','utf8'))(requireObsidian,module,window.document);
+  const ensureFolder = dir => {if (!folders.has(dir)) folders.set(dir, new TFolder(dir));return folders.get(dir);};
+  const add = (path, text='', frontmatter) => {
+    const dir = path.slice(0, path.lastIndexOf('/'));
+    const parent = dir ? ensureFolder(dir) : null;
+    const file = Object.assign(new TFile(), {
+      path, parent, text, cache:{frontmatter}, extension:path.split('.').at(-1),
+      basename:path.split('/').at(-1).replace(/\.md$/,''), stat:{mtime:10,ctime:10,size:text.length}
+    });
+    files.set(path, file);
+    return file;
+  };
+  const emit = (key,...args) => {for (const fn of events.get(key) ?? []) fn(...args);};
+  const on = (group,key,fn) => {const k=group+':'+key;if(!events.has(k))events.set(k,[]);events.get(k).push(fn);};
+  const renameFile = async (item, dest) => {
+    if (item instanceof TFolder) {
+      const oldPrefix = item.path + '/';
+      folders.delete(item.path);
+      item.path = dest;
+      folders.set(dest, item);
+      for (const [p, f] of [...files.entries()]) {
+        if (p.startsWith(oldPrefix)) {
+          const next = dest + '/' + p.slice(oldPrefix.length);
+          files.delete(p);
+          f.path = next;
+          f.parent = ensureFolder(next.slice(0, next.lastIndexOf('/')));
+          files.set(next, f);
+          emit('vault:rename', f, p);
+        }
+      }
+    } else {
+      const old = item.path;
+      files.delete(old);
+      item.path = dest;
+      item.basename = dest.split('/').at(-1).replace(/\.md$/,'');
+      item.parent = ensureFolder(dest.slice(0, dest.lastIndexOf('/')));
+      files.set(dest, item);
+      emit('vault:rename', item, old);
+    }
+  };
+  const vault = {
+    on:(n,fn)=>on('vault',n,fn), getFiles:()=>[...files.values()],
+    getMarkdownFiles:()=>[...files.values()].filter(f=>f.extension==='md'),
+    getAbstractFileByPath:p=>files.get(p) ?? folders.get(p) ?? null,
+    cachedRead:async f=>f.text,
+    adapter:{read:async()=>{throw Error('missing');}},
+    process:async(file,change)=>{file.text=change(file.text);emit('cache:changed',file);}
+  };
+  const metadataCache = {
+    on:(n,fn)=>on('cache',n,fn), getFileCache:f=>f.cache,
+    getFirstLinkpathDest:t=>files.get(t) ?? files.get(t+'.md')
+  };
+  const workspace = {
+    on:(n,fn)=>on('workspace',n,fn), onLayoutReady:cb=>{start=cb;},
+    getActiveFile:()=>null, getLeavesOfType:t=>leaves[t], openLinkText:async()=>{}
+  };
+  const plugin = {
+    app:{workspace,vault,metadataCache,fileManager:{
+      processFrontMatter:async(file,change)=>{file.cache.frontmatter??={};change(file.cache.frontmatter);emit('cache:changed',file);},
+      renameFile
+    }},
+    registerEvent(){}, registerDomEvent(){}, addCommand(){}
+  };
+  const papers = new module.exports.PaperLinks(plugin);
+  papers.start();
+  try {
+    const pdf = add(PDF_FOLDER+'自适应聚合物网络/Sanoja (YL2NL4FD).pdf');
+    const paper = add(PAPER_FOLDER+'自适应聚合物网络/Sanoja 2021.md', '# Sanoja', {
+      type:'paper', zotero_attachment:'YL2NL4FD', source_pdf:'[['+pdf.path+']]',
+      title:'Why is mechanical fatigue different from toughness in elastomers?'
+    });
+    const paperView = window.document.createElement('div');
+    paperView.innerHTML = '<div class="view-content"></div>';
+    window.document.querySelector('main').append(paperView);
+    leaves.markdown.push({view:{file:paper, containerEl:paperView}});
+
+    // 1) Export lands in ChatGPT 对话/ and is auto-moved to wiki/papers/自适应聚合物网络/
+    const note1 = add(EXPORT_FOLDER+'Fatigue/Fatigue.md', cite('Sanoja (YL2NL4FD).pdf'));
+    const side1 = add(EXPORT_FOLDER+'Fatigue/ui/citations.json', JSON.stringify([{file:'Sanoja (YL2NL4FD).pdf', context:true}]));
+    emit('vault:create', side1);
+    await papers.pending.get(EXPORT_FOLDER+'Fatigue/Fatigue.md');
+    assert.equal(note1.path, PAPER_FOLDER+'自适应聚合物网络/Fatigue/Fatigue.md');
+    assert.ok(files.has(PAPER_FOLDER+'自适应聚合物网络/Fatigue/ui/citations.json'));
+    assert.equal(note1.cache.frontmatter.paper, '[['+PAPER_FOLDER+'自适应聚合物网络/Sanoja 2021]]');
+    assert.ok(papers.sidecar(note1), 'sidecar still recognized after moving into wiki/papers/');
+    assert.match(paperView.textContent, /Fatigue/);
+
+    // 2) Second export with same folder name collides -> moved to Fatigue 2/Fatigue 2.md
+    const note2 = add(EXPORT_FOLDER+'Fatigue/Fatigue.md', 'Discussion about Why is mechanical fatigue different from toughness in elastomers?');
+    add(EXPORT_FOLDER+'Fatigue/ui/citations.json', '[]');
+    await papers.run(note2);
+    assert.equal(note2.path, PAPER_FOLDER+'自适应聚合物网络/Fatigue 2/Fatigue 2.md');
+    assert.ok(papers.sidecar(note2), 'colliding export renamed cleanly and retains sidecar');
+
+    // 3) Export placed directly into wiki/papers/... by extension stays put and still gets linked
+    const direct = add(PAPER_FOLDER+'自适应聚合物网络/Direct/Direct.md', cite('Sanoja (YL2NL4FD).pdf'));
+    add(PAPER_FOLDER+'自适应聚合物网络/Direct/ui/citations.json', JSON.stringify([{file:'Sanoja (YL2NL4FD).pdf', page:3}]));
+    await papers.run(direct);
+    assert.equal(direct.path, PAPER_FOLDER+'自适应聚合物网络/Direct/Direct.md');
+    assert.equal(direct.text, '[['+pdf.path+'#page=3|Sanoja (YL2NL4FD).pdf]]');
+    assert.equal(direct.cache.frontmatter.paper, '[['+PAPER_FOLDER+'自适应聚合物网络/Sanoja 2021]]');
+
+    // 4) Unmatched export stays in ChatGPT 对话/ until user chooses paper -> then moves to paper folder
+    const manualNote = add(EXPORT_FOLDER+'Manual/Manual.md', 'No citations yet');
+    add(EXPORT_FOLDER+'Manual/ui/citations.json', '[]');
+    await papers.run(manualNote);
+    assert.equal(manualNote.path, EXPORT_FOLDER+'Manual/Manual.md');
+    papers.choose(manualNote);
+    modal.onChooseSuggestion(paper);
+    await papers.pending.get(EXPORT_FOLDER+'Manual/Manual.md');
+    assert.equal(manualNote.path, PAPER_FOLDER+'自适应聚合物网络/Manual/Manual.md');
+    assert.match(notices.at(-1), /移至 wiki\/papers\/自适应聚合物网络/);
+  } finally {papers.stop();window.close();}
+});

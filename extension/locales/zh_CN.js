@@ -562,6 +562,7 @@
   'obs.saved': '已保存。\n共 {0} 个文件，{1} MB，用时 {2} 秒。',
   'obs.renamed': '有 {0} 个文件改了名，笔记里的链接可能对不上：',
   'obs.done': '完成：{0}',
+  'obs.paperFolder': '已找到对应论文笔记：存进 {0}',
   'obs.writeFailed': '写入失败：{0}',
   'obs.picked': '选择了 {0}',
   'obs.pickFailed': '没能选择文件夹：{0}',

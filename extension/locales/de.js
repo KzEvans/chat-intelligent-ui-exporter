@@ -562,6 +562,7 @@
   'obs.saved': {one:'Gespeichert.\n{0} Datei, {1} MB, in {2} s.', other:'Gespeichert.\n{0} Dateien, {1} MB, in {2} s.'},
   'obs.renamed': {one:'{0} Datei wurde umbenannt; Links in der Notiz passen eventuell nicht:', other:'{0} Dateien wurden umbenannt; Links in der Notiz passen eventuell nicht:'},
   'obs.done': 'Fertig: {0}',
+  'obs.paperFolder': 'Paper-Notiz gefunden: wird in {0} gespeichert',
   'obs.writeFailed': 'Schreiben fehlgeschlagen: {0}',
   'obs.picked': 'Gewählt: {0}',
   'obs.pickFailed': 'Ordner konnte nicht gewählt werden: {0}',

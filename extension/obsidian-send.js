@@ -113,6 +113,85 @@
     return {name, notePath: [...safePath(folder), name, `${name}.md`].join('/'), files: job.files.length, bytes, renamed};
   }
 
+  // Where an answer about a paper goes: the folder of that paper's note under wiki/papers/, found
+  // by the PDFs the answer cites (or, failing that, the PDFs attached or cited anywhere in the chat).
+  // A paper note names its PDF in source_pdf and its Zotero attachment key in zotero_attachment; the
+  // key is also the 「(XXXXXXXX)」 at the end of the PDF's file name. Only one paper may match; with
+  // none or several the note goes to ChatGPT 对话/ and the Obsidian plugin asks which paper.
+  const PAPERS = ['wiki', 'papers'];
+  const pdfKey = name => /\(([A-Z0-9]{8})\)\.pdf$/i.exec(name)?.[1].toUpperCase();
+  const pdfName = value => String(value ?? '').replace(/^\[\[|\]\]$/g, '').split(/[|#]/)[0].trim().split('/').pop().normalize('NFC');
+  const normText = value => String(value ?? '').replace(/<[^>]+>/g, '').normalize('NFKC').toLowerCase().replace(/[\s\u00a0]+/g, ' ').trim();
+  function frontmatter(text) {
+    const head = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(text);
+    const fm = {};
+    if (!head) return fm;
+    for (const line of head[1].split(/\r?\n/)) {
+      const m = /^([A-Za-z_][\w-]*):[ \t]*(.*)$/.exec(line);
+      if (m) fm[m[1]] = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
+    }
+    return fm;
+  }
+  async function paperNotes(vault) {
+    let dir = vault;
+    try {for (const part of PAPERS) dir = await dir.getDirectoryHandle(part);} catch {return [];}
+    const notes = [];
+    async function walk(handle, path, depth) {
+      for await (const [name, entry] of handle.entries()) {
+        if (name.startsWith('.') || name === 'images' || name === 'assets' || name === 'ui') continue;
+        if (entry.kind === 'directory') {if (depth < 4) await walk(entry, [...path, name], depth + 1);continue;}
+        if (!/\.md$/i.test(name)) continue;
+        const file = await entry.getFile();
+        const fm = frontmatter(await file.slice(0, 16384).text());
+        if (fm.type === 'paper' || fm.source_pdf || fm.zotero_attachment) notes.push({folder: path.join('/'), name, fm});
+      }
+    }
+    await walk(dir, PAPERS, 0);
+    return notes;
+  }
+  async function paperFolder(vault, citations, job) {
+    const list = Array.isArray(citations) ? citations.filter(c => typeof c?.file === 'string' && /\.pdf$/i.test(c.file)) : [];
+    const groups = [list.filter(c => !c.context), list.filter(c => c.context)].map(g => new Set(g.map(c => pdfName(c.file))));
+    const haystack = normText((job?.meta?.title || '') + '\n' + (job?.md || ''));
+    if (!groups.some(g => g.size) && !haystack) return null;
+    const notes = await paperNotes(vault);
+    for (const names of groups) {
+      if (!names.size) continue;
+      const found = new Set();
+      for (const name of names) {
+        const key = pdfKey(name);
+        for (const note of notes) {
+          const attachment = String(note.fm.zotero_attachment || '').toUpperCase();
+          const sourcePdfName = note.fm.source_pdf ? pdfName(note.fm.source_pdf) : '';
+          const sourcePdfKey = sourcePdfName ? pdfKey(sourcePdfName) : '';
+          if ((key && (attachment === key || sourcePdfKey === key)) || (sourcePdfName && sourcePdfName === name)) found.add(note);
+        }
+      }
+      if (found.size === 1) return [...found][0].folder;
+      if (found.size > 1) return null;
+    }
+    if (haystack) {
+      const byDoi = new Set();
+      for (const note of notes) {
+        const doi = String(note.fm.doi || '').trim().toLowerCase();
+        if (/^10\.\d{4,9}\/\S+/.test(doi) && haystack.includes(doi)) byDoi.add(note);
+      }
+      if (byDoi.size === 1) return [...byDoi][0].folder;
+      if (byDoi.size > 1) return null;
+      const byTitle = new Set();
+      for (const note of notes) {
+        const title = normText(note.fm.title);
+        if (title.length >= 15 && haystack.includes(title)) byTitle.add(note);
+      }
+      if (byTitle.size === 1) return [...byTitle][0].folder;
+    }
+    return null;
+  }
+  const jobCitations = async job => {
+    const file = job?.files?.find(f => f.path === 'ui/citations.json');
+    try {return file ? JSON.parse(await file.blob.text()) : [];} catch {return [];}
+  };
+
   // The chosen folder's handle lives in this extension's IndexedDB; handles cannot go into
   // chrome.storage. (The key is still 'vault' so a folder picked in 0.11.8–0.11.10 is kept.)
   function db(mode, use) {
@@ -162,12 +241,12 @@
     const setup = params.has('setup');let changed = false;
     if (!setup && (!tabId || !jobId)) {say(t('obs.alone'), true);return;}
 
-    let job = null, folder = null, port = null, done = false, writing = false;
+    let job = null, folder = null, port = null, done = false, writing = false, target = null;
     // Before writing: the note's path as it will be (a second copy gets 「 2」); after: as written.
     // A folder alone ends in 「 /」 so it too reads as a path.
     const notePath = () => {
-      const name = safeSegment(job?.meta?.title, 'ChatGPT');
-      return job ? ' / '+EXPORT_FOLDER+' / '+name+' / '+name+'.md' : ' / '+EXPORT_FOLDER+' /';
+      const name = safeSegment(job?.meta?.title, 'ChatGPT'), where = (target || EXPORT_FOLDER).split('/').join(' / ');
+      return job ? ' / '+where+' / '+name+' / '+name+'.md' : ' / '+where+' /';
     };
     async function refresh() {
       folder = await loadVault().catch(() => null);
@@ -183,6 +262,10 @@
       const perm = await folder.queryPermission({mode: 'readwrite'});
       if (perm === 'granted' && !(await isVault(folder))) {
         dest(folder.name);show('repick');say(t('obs.firstUse',EXPORT_FOLDER),true);hint(t('obs.setupHint',EXPORT_FOLDER));front();return;
+      }
+      if (perm === 'granted' && job && !target) {
+        target = await paperFolder(folder, await jobCitations(job), job).catch(e => {log(String(e?.message || e));return null;});
+        if (target) log(t('obs.paperFolder', target));
       }
       dest(folder.name+notePath());remember(folder.name);
       log(t('obs.permState', perm));
@@ -202,7 +285,8 @@
       try {
         if (!(await isVault(folder))) {await refresh();return;}
         const started2 = performance.now();
-        const writeExport = () => writeJob(folder, EXPORT_FOLDER, job, log);
+        if (!target) target = await paperFolder(folder, await jobCitations(job), job).catch(() => null);
+        const writeExport = () => writeJob(folder, target || EXPORT_FOLDER, job, log);
         const result = win.navigator.locks ? await win.navigator.locks.request('obsidian-export-write',writeExport) : await writeExport();
         done = true;
         const url = obsidianUrl(result.name, folder.name, result.notePath);
@@ -245,7 +329,7 @@
     refresh();
   }
 
-  const api = {CHUNK, safeSegment, safePath, uniqueName, toBase64, fromBase64, obsidianUrl, sendJob, receiver, writeJob, boot};
+  const api = {CHUNK, frontmatter, paperFolder, safeSegment, safePath, uniqueName, toBase64, fromBase64, obsidianUrl, sendJob, receiver, writeJob, boot};
   root.ChatExportObsidian = api;
   if (typeof module !== 'undefined') module.exports = api;
   // The page shows the language picked in the settings (read first), or the browser's.

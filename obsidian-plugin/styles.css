@@ -1,5 +1,6 @@
 .chat-ui-embed { margin-block: 0.75em; }
-.chat-ui-embed iframe { display: block; border: 0; width: 100%; }
+.chat-ui-embed iframe { display: block; border: 0; width: 100%; background: transparent; color-scheme: light; }
+.theme-dark .chat-ui-embed iframe { color-scheme: dark; }
 .chat-ui-embed img { display: block; max-width: 100%; }
 .chat-ui-embed [hidden] { display: none !important; }
 .chat-ui-embed .chat-ui-message { color: var(--text-muted); font-size: var(--font-smallest); }

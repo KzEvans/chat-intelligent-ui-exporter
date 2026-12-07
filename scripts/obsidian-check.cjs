@@ -14,9 +14,14 @@ async function check() {
     page.on('console', m => {if (m.type()==='error') consoleErrors.push(m.text());});
     page.on('pageerror', e => consoleErrors.push(e.message));
     page.on('request', r => requests.push(r.url()));
-    await page.setContent(`<div class="markdown-preview-view"><div id="a"></div><div id="b"></div><div id="broken"></div></div>`);
+    await page.setContent(`<style>
+      body{margin:0;background:#ffffff;color:#0d0d0d;--background-primary:#ffffff;--background-primary-alt:#f9f9f9;--background-secondary:#f3f3f3;--background-modifier-border:rgba(13,13,13,.1);--text-normal:#0d0d0d;--text-muted:#5d5d5d}
+      body.theme-dark{--color-base-00:#1e1e1e;--background-primary:var(--color-base-00);--background-primary-alt:#242424;--background-secondary:#262626;--background-modifier-border:#363636;--text-normal:#dadada;--text-muted:#b3b3b3;background:var(--background-primary);color:var(--text-normal)}
+      .markdown-preview-view{padding:16px}
+    </style><div class="markdown-preview-view"><div id="a"></div><div id="b"></div><div id="grid"></div><div id="broken"></div></div>`);
     await page.addStyleTag({content:fs.readFileSync(path.join(__dirname,'../obsidian-plugin/styles.css'),'utf8')});
     const model = dil => JSON.stringify({format:'chat-ui-v1', dil});
+    const GRID = `DIL.render(__dil.jsx("grid",{columns:2,gap:3},__dil.jsx("grid-item",null,__dil.jsx("box",{gap:2},__dil.jsx("text",{color:"#d56b50"},"EA0.2EA"),__dil.jsx("title",{size:"2xl"},"2700 J/m2"))),__dil.jsx("grid-item",null,__dil.jsx("box",{gap:2},__dil.jsx("text",{color:"#3978bd"},"EA0.5EA"),__dil.jsx("title",{size:"2xl"},"1970 J/m2")))));`;
     await page.evaluate(({runtime, models}) => {
       class TFile {constructor(value) {this.value=value;this.stat={size:value.length};}}
       class Plugin {
@@ -45,14 +50,15 @@ async function check() {
         processSection(el,{sourcePath:'Chat/Note.md',getSectionInfo:()=>({text:original,lineStart:start,lineEnd:end})});
       }
       const ctx={sourcePath:'Chat/Note.md',addChild:c=>c.onload()};
-      for (const [id, source, card, poster] of [['a','ui/chat-ui-1.json',0],['b','ui/chat-ui-1.json',1],['broken','ui/chat-ui-2.json',0,'assets/card-broken-1.png']]) {
+      for (const [id, source, card, poster] of [['a','ui/chat-ui-1.json',0],['b','ui/chat-ui-1.json',1],['grid','ui/chat-ui-3.json',0],['broken','ui/chat-ui-2.json',0,'assets/card-broken-1.png']]) {
         processBlock(JSON.stringify({v:1,source,card,poster}),document.getElementById(id),ctx);
       }
-    }, {runtime:bundle(),models:{'Chat/ui/chat-ui-1.json':model({code:DEMO}), 'Chat/ui/chat-ui-2.json':model({code:broken}), 'Chat/assets/card-broken-1.png':'data:image/png;base64,iVBORw0KGgo='}});
+    }, {runtime:bundle(),models:{'Chat/ui/chat-ui-1.json':model({code:DEMO}), 'Chat/ui/chat-ui-2.json':model({code:broken}), 'Chat/ui/chat-ui-3.json':model({code:GRID}), 'Chat/assets/card-broken-1.png':'data:image/png;base64,iVBORw0KGgo='}});
     try {
-      await page.waitForFunction(() => ['a','b'].every(id=>document.querySelector(`#${id} iframe`)?.style.visibility === ''), {timeout});
+      await page.waitForFunction(() => ['a','b','grid'].every(id=>document.querySelector(`#${id} iframe`)?.style.visibility === ''), {timeout});
     } catch (e) {throw Error(`${e.message}: ${await page.evaluate(() => document.body.innerText)}\n${consoleErrors.join('\n')}`);}
     let a = await (await page.$('#a iframe')).contentFrame();const b = await (await page.$('#b iframe')).contentFrame();
+    const gridFrame = await (await page.$('#grid iframe')).contentFrame();
     assert.equal(await a.$eval('input[type=range]', el => el.value), '5');
     await a.$eval('input[type=range]', el => {el.value = '8';el.dispatchEvent(new Event('input',{bubbles:true}));});
     await a.waitForFunction(() => document.body.textContent.includes('数值：8'), {timeout});
@@ -64,11 +70,32 @@ async function check() {
     const light = await chartColors();
     await page.evaluate(()=>document.body.classList.add('theme-dark'));
     await a.waitForFunction(()=>document.documentElement.dataset.theme === 'dark');
+    await gridFrame.waitForFunction(()=>document.documentElement.dataset.theme === 'dark');
     const dark = await chartColors();
     assert.notEqual(dark.label,light.label);
     assert.notEqual(dark.grid,light.grid);
-    assert.notEqual(dark.card,light.card);
+    assert.equal(dark.card,'rgb(30, 30, 30)','dark card background matches Obsidian --background-primary');
     assert.equal(dark.series,light.series);
+    assert.equal(await page.$eval('#grid iframe', el => getComputedStyle(el).colorScheme), 'dark');
+    assert.equal(await gridFrame.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), 'rgba(0, 0, 0, 0)');
+    // Verify real composited pixels of borderless grid iframe match Obsidian's #1e1e1e background (no #121212 box).
+    const gridBox = await (await page.$('#grid iframe')).boundingBox();
+    const shot = await page.screenshot({encoding:'base64'});
+    const pixels = await page.evaluate(async ({b64, box}) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + b64;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;canvas.height = img.height;
+      const ctx = canvas.getContext('2d');ctx.drawImage(img, 0, 0);
+      const scale = img.width / window.innerWidth;
+      const at = (x, y) => Array.from(ctx.getImageData(Math.round(x * scale), Math.round(y * scale), 1, 1).data.slice(0, 3));
+      return {
+        outer: at(4, Math.max(4, box.y + 4)),
+        insideGrid: at(box.x + box.width - 8, box.y + box.height - 8)
+      };
+    }, {b64: shot, box: gridBox});
+    assert.deepEqual(pixels.insideGrid, pixels.outer, `iframe background pixels ${pixels.insideGrid} must match Obsidian note background ${pixels.outer}`);
     assert.equal(await a.$eval('input[type=range]', el=>el.value),'8');
     await page.evaluate(()=>document.body.classList.remove('theme-dark'));
     await a.waitForFunction(()=>document.documentElement.dataset.theme === 'light');

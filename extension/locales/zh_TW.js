@@ -562,6 +562,7 @@
   'obs.saved': '已儲存。\n共 {0} 個檔案，{1} MB，用時 {2} 秒。',
   'obs.renamed': '有 {0} 個檔案改了名，筆記裡的連結可能對不上：',
   'obs.done': '完成：{0}',
+  'obs.paperFolder': '已找到對應論文筆記：存進 {0}',
   'obs.writeFailed': '寫入失敗：{0}',
   'obs.picked': '選擇了 {0}',
   'obs.pickFailed': '沒能選擇資料夾：{0}',

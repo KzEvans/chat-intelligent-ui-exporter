@@ -159,6 +159,16 @@
     for (const segment of message.segments || []) walk(segment.tree);
     return Array.from(new Map(citations.map(cite=>[JSON.stringify(cite),cite])).values());
   }
+  // The PDFs a whole chat is about: attached to a prompt or cited in any answer. Only used to find
+  // the paper when the exported answer itself cites none.
+  function paperContext(messages) {
+    const names=new Set();
+    for (const m of messages || []) {
+      for (const a of m.attachments || []) if (typeof a?.name==='string' && /\.pdf$/i.test(a.name.trim())) names.add(a.name.trim());
+      for (const c of pdfCitations(m)) names.add(c.file);
+    }
+    return [...names];
+  }
   function answerSelection(messages, candidates) {
     const ids=new Set(candidates);
     const answer=messages.findLastIndex(m=>m.role==='assistant' && ids.has(m.id));
@@ -166,7 +176,7 @@
     let question=answer-1;
     while (question>=0 && messages[question].role==='assistant') question--;
     return question>=0 && messages[question].role==='user'
-      ? messages.slice(question,answer+1).map(m=>m.id) : [];
+      ? messages.slice(question,answer+1).map(m=>m.id) : [messages[answer].id];
   }
   function toolImages(message) {
     const title = message.metadata?.image_gen_title, plots = message.metadata?.ada_visualizations;
@@ -557,7 +567,7 @@
     }
     return out;
   }
-  const api = {pdfCitations,answerSelection,fileIdOf,textOf,normalizeText,applyReferences,toolImages,records,parseTree,loadConversation,shareLearning,downloadFiles,downloadSandboxFiles,dilImageUrls,downloadUrls,csvTable,markdown};
+  const api = {pdfCitations,paperContext,answerSelection,fileIdOf,textOf,normalizeText,applyReferences,toolImages,records,parseTree,loadConversation,shareLearning,downloadFiles,downloadSandboxFiles,dilImageUrls,downloadUrls,csvTable,markdown};
   root.FastTextExporter = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

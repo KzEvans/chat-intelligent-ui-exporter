@@ -562,6 +562,7 @@
   'obs.saved': {one:'Guardado.\n{0} archivo, {1} MB, en {2} s.', other:'Guardado.\n{0} archivos, {1} MB, en {2} s.'},
   'obs.renamed': {one:'Se renombró {0} archivo; los enlaces de la nota pueden no coincidir:', other:'Se renombraron {0} archivos; los enlaces de la nota pueden no coincidir:'},
   'obs.done': 'Hecho: {0}',
+  'obs.paperFolder': 'Nota del artículo encontrada: se guarda en {0}',
   'obs.writeFailed': 'No se pudo escribir: {0}',
   'obs.picked': 'Elegida: {0}',
   'obs.pickFailed': 'No se pudo elegir la carpeta: {0}',

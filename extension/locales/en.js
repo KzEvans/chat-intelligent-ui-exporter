@@ -576,6 +576,7 @@
   'obs.saved': {one:'Saved.\n{0} file, {1} MB, in {2} s.', other:'Saved.\n{0} files, {1} MB, in {2} s.'},
   'obs.renamed': {one:'{0} file was renamed; links in the note may not match:', other:'{0} files were renamed; links in the note may not match:'},
   'obs.done': 'Done: {0}',
+  'obs.paperFolder': 'Paper note found: saving into {0}',
   'obs.writeFailed': 'Writing failed: {0}',
   'obs.picked': 'Chose {0}',
   'obs.pickFailed': 'Could not choose the folder: {0}',

@@ -562,6 +562,7 @@
   'obs.saved': {one:'Salvo.\n{0} arquivo, {1} MB, em {2} s.', other:'Salvo.\n{0} arquivos, {1} MB, em {2} s.'},
   'obs.renamed': {one:'{0} arquivo foi renomeado; os links da nota podem não bater:', other:'{0} arquivos foram renomeados; os links da nota podem não bater:'},
   'obs.done': 'Concluído: {0}',
+  'obs.paperFolder': 'Nota do artigo encontrada: salvando em {0}',
   'obs.writeFailed': 'Falha ao gravar: {0}',
   'obs.picked': 'Escolhida: {0}',
   'obs.pickFailed': 'Não foi possível escolher a pasta: {0}',

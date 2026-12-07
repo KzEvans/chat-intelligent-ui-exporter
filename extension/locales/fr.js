@@ -562,6 +562,7 @@
   'obs.saved': {one:'Enregistré.\n{0} fichier, {1} Mo, en {2} s.', other:'Enregistré.\n{0} fichiers, {1} Mo, en {2} s.'},
   'obs.renamed': {one:'{0} fichier a été renommé ; les liens de la note peuvent ne plus correspondre :', other:'{0} fichiers ont été renommés ; les liens de la note peuvent ne plus correspondre :'},
   'obs.done': 'Terminé : {0}',
+  'obs.paperFolder': 'Note de l’article trouvée : enregistrement dans {0}',
   'obs.writeFailed': 'Échec de l’écriture : {0}',
   'obs.picked': 'Choisi : {0}',
   'obs.pickFailed': 'Impossible de choisir le dossier : {0}',

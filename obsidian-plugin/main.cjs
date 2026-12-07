@@ -12,37 +12,45 @@ const safeScript = text => text.replace(/<\/script/gi, '<\\/script');
 const FRAME_CSS = `
 html,body{margin:0;background:transparent;color-scheme:light}
 html[data-theme=dark]{color-scheme:dark}
-[data-theme=dark] .dil-root.live{color:#e8e8ea}
+[data-theme=dark] .dil-root.live{color:var(--obs-text,#dadada)}
 [data-theme=dark] .live :is(.card,.input,.select,.select-input,.cite-list,.bq,.cb-box,.rb){
-  border-color:#55565c
+  border-color:var(--obs-border,#363636)
 }
-[data-theme=dark] .live :is(.card,.input,.select,.select-input,.cite-list){background:#26272c;color:#e8e8ea}
-[data-theme=dark] .live :is(.codeblk,.img-ph,code,.badge,.cite,.btn-secondary,.seg-opt.on){background:#3a3b44;color:#e8e8ea}
+[data-theme=dark] .live .card{background:var(--obs-bg,#1e1e1e);color:var(--obs-text,#dadada)}
+[data-theme=dark] .live :is(.input,.select,.select-input,.cite-list){background:var(--obs-control-bg,#262626);color:var(--obs-text,#dadada)}
+[data-theme=dark] .live :is(.codeblk,.img-ph,code,.badge,.cite,.btn-secondary,.seg-opt.on){background:var(--obs-bg-code,#262626);color:var(--obs-text,#dadada)}
 [data-theme=dark] .live .codeblk code{background:none}
-[data-theme=dark] .live :is(.caption,.bq,.c-secondary,.chart-data,.widget){color:#babac3}
-[data-theme=dark] .live :is(.c-tertiary,.slider-marks){color:#a7a8af}
-[data-theme=dark] .live :is(.link,.c-accent,.c-info,.btn-tone-info){color:#9ec9ff}
+[data-theme=dark] .live :is(.caption,.bq,.c-secondary,.chart-data,.widget){color:var(--obs-text-muted,#b3b3b3)}
+[data-theme=dark] .live :is(.c-tertiary,.slider-marks){color:var(--obs-text-faint,#888888)}
+[data-theme=dark] .live :is(.link,.c-accent,.c-info,.btn-tone-info){color:var(--obs-accent,#8ab4f8)}
 [data-theme=dark] .live :is(.c-success,.b-success,.btn-tone-success){color:#9cdb9d}
 [data-theme=dark] .live :is(.c-warning,.b-warning,.btn-tone-warning){color:#ffc397}
 [data-theme=dark] .live :is(.c-danger,.b-danger,.btn-tone-danger){color:#ffa8a8}
-[data-theme=dark] .live .btn-primary{background:#bacbea;color:#212632}
-[data-theme=dark] .live :is(.btn-primary.btn-tone-success,.btn-primary.btn-tone-warning,.btn-primary.btn-tone-danger){color:#212632}
-[data-theme=dark] .live :is(.cb-box.on,.rb-dot){background:#bacbea;color:#212632}
-[data-theme=dark] .live :is(.rb.on,.cb-box.on){border-color:#bacbea}
-[data-theme=dark] .live :is(.tbl th,.tbl td,.hr){border-color:#55565c}
-[data-theme=dark] .live :is(.slider,.slider-input){background:#41434c}
-[data-theme=dark] .live :is(.slider-input,button,a):focus-visible{outline:2px solid #9ec9ff}
-[data-theme=dark] .dil-chart text{fill:#e3e3ea}
-[data-theme=dark] .dil-chart line{stroke:#555762}
-[data-theme=dark] .dil-chart path[stroke="#fff"]{stroke:#26272c}
-[data-theme=dark] .live :is([style*="background:#fff;"],[style$="background:#fff"]){background:#26272c!important}
-[data-theme=dark] .live :is([style*="background:#f9f9f9"],[style*="background:#f3f3f3"]){background:#34353e!important}
-[data-theme=dark] .live [style*="background:#def3e5"]{background:#2b4338!important}
-[data-theme=dark] .live [style*="background:#fff0f0"]{background:#4e3237!important}
-[data-theme=dark] .live [style*="background:#fdf5f1"]{background:#4b392c!important}
-[data-theme=dark] .live [style*="background:#e8f1fe"]{background:#293f55!important}
-[data-theme=dark] .live svg:not(.dil-chart) [fill="#0d0d0d"]{fill:#e3e3ea}
-[data-theme=dark] .live svg:not(.dil-chart) [stroke="#0d0d0d"]{stroke:#e3e3ea}
+[data-theme=dark] .live .btn-primary{background:var(--obs-accent-bg,#8ab4f8);color:var(--obs-on-accent,#1e1e1e)}
+[data-theme=dark] .live :is(.btn-primary.btn-tone-success,.btn-primary.btn-tone-warning,.btn-primary.btn-tone-danger){color:#1e1e1e}
+[data-theme=dark] .live .btn-outline{background:var(--obs-bg,#1e1e1e);color:var(--obs-text,#dadada);border-color:var(--obs-border,#363636)}
+[data-theme=dark] .live .btn-ghost{color:var(--obs-text,#dadada)}
+[data-theme=dark] .live button.seg-opt:not(.on):hover{color:var(--obs-text,#dadada)}
+[data-theme=dark] .live :is(.cb-box.on,.rb-dot){background:var(--obs-accent-bg,#8ab4f8);color:var(--obs-on-accent,#1e1e1e)}
+[data-theme=dark] .live :is(.rb.on,.cb-box.on){border-color:var(--obs-accent-bg,#8ab4f8)}
+[data-theme=dark] .live :is(.tbl th,.tbl td,.hr){border-color:var(--obs-border,#363636)}
+[data-theme=dark] .live :is(.slider,.slider-input){background:var(--obs-bg-secondary,#2c2c2c)}
+[data-theme=dark] .live :is(.slider-thumb){background:var(--obs-text,#dadada);border-color:var(--obs-border,#363636)}
+[data-theme=dark] .live .slider-input::-webkit-slider-thumb{background:var(--obs-text,#dadada);border-color:var(--obs-border,#363636)}
+[data-theme=dark] .live .slider-input::-moz-range-thumb{background:var(--obs-text,#dadada);border-color:var(--obs-border,#363636)}
+[data-theme=dark] .live :is(.slider-input,button,a):focus-visible{outline:2px solid var(--obs-accent,#8ab4f8)}
+[data-theme=dark] .dil-chart text{fill:var(--obs-text,#dadada)}
+[data-theme=dark] .dil-chart line{stroke:var(--obs-border,#363636)}
+[data-theme=dark] .dil-chart path[stroke="#fff"]{stroke:var(--obs-bg,#1e1e1e)}
+[data-theme=dark] .live [style*="border:1px solid rgba(13,13,13"]{border-color:var(--obs-border,#363636)!important}
+[data-theme=dark] .live :is([style*="background:#fff;"],[style$="background:#fff"]){background:var(--obs-bg-alt,#242424)!important}
+[data-theme=dark] .live :is([style*="background:#f9f9f9"],[style*="background:#f3f3f3"]){background:var(--obs-bg-secondary,#262626)!important}
+[data-theme=dark] .live [style*="background:#def3e5"]{background:#253c31!important}
+[data-theme=dark] .live [style*="background:#fff0f0"]{background:#452c31!important}
+[data-theme=dark] .live [style*="background:#fdf5f1"]{background:#423326!important}
+[data-theme=dark] .live [style*="background:#e8f1fe"]{background:#24384c!important}
+[data-theme=dark] .live svg:not(.dil-chart) [fill="#0d0d0d"]{fill:var(--obs-text,#dadada)}
+[data-theme=dark] .live svg:not(.dil-chart) [stroke="#0d0d0d"]{stroke:var(--obs-text,#dadada)}
 .live a[data-file-citation]{text-decoration:underline;cursor:pointer}
 `;
 
@@ -50,7 +58,13 @@ html[data-theme=dark]{color-scheme:dark}
 function startFrame(runtime) {
   addEventListener('message', e => {
     if (e.source === parent && e.data?.type === 'dil:theme') {
-      document.documentElement.dataset.theme = e.data.dark ? 'dark' : 'light';
+      const root = document.documentElement;
+      root.dataset.theme = e.data.dark ? 'dark' : 'light';
+      if (e.data.vars && typeof e.data.vars === 'object') {
+        for (const [k, v] of Object.entries(e.data.vars)) {
+          if (/^--obs-[a-z-]+$/.test(k) && typeof v === 'string' && v.length <= 128) root.style.setProperty(k, v);
+        }
+      }
     }
   });
   addEventListener('message', function boot(e) {
@@ -125,7 +139,7 @@ class Card extends MarkdownRenderChild {
   constructor(el, plugin, note, block) {super(el);Object.assign(this, {plugin, note, block});}
   onload() {this.active = true;this.show().catch(() => this.fail());}
   onunload() {this.active = false;this.dispose();}
-  dispose() {this.themeObserver?.disconnect();this.win?.clearTimeout(this.timer);this.win?.removeEventListener('message', this.receive);if (this.group?.delete(this) && !this.group.size) this.group.drop();this.frame?.remove();}
+  dispose() {this.themeObserver?.disconnect();if (this.cssRef) {this.plugin.app.workspace?.offref?.(this.cssRef);this.cssRef = null;}this.win?.clearTimeout(this.timer);this.win?.removeEventListener('message', this.receive);if (this.group?.delete(this) && !this.group.size) this.group.drop();this.frame?.remove();}
   fail() {
     if (!this.active) return;
     this.dispose();
@@ -157,7 +171,8 @@ class Card extends MarkdownRenderChild {
     const papers = this.plugin.papers, exported = vault.getAbstractFileByPath(this.note);
     if (papers.sidecar(exported) && !papers.states.has(this.note)) await papers.run(exported);
     if (!this.active) return;
-    const targets = papers.states.get(this.note)?.targets;
+    const notePath = exported?.path || this.note;
+    const targets = papers.states.get(notePath)?.targets;
     const group = this.group = this.plugin.group(el, path), frame = this.frame = doc.createElement('iframe');
     frame.title = 'Chat Intelligent UI';frame.setAttribute('sandbox', 'allow-scripts');frame.style.height = '1px';frame.style.visibility = 'hidden';
     const nonce = Array.from(win.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
@@ -165,9 +180,55 @@ class Card extends MarkdownRenderChild {
     const startTimer = () => {win.clearTimeout(this.timer);this.timer = win.setTimeout(() => this.fallback(), 8000);};
     const sync = (key, value) => frame.contentWindow?.postMessage({type:'dil:set', key, value}, '*');
     this.sync = sync;
-    const setTheme = () => frame.contentWindow?.postMessage({type:'dil:theme', dark:doc.body.classList.contains('theme-dark')}, '*');
+    const readTheme = () => {
+      const dark = doc.body.classList.contains('theme-dark');
+      const hostStyle = win.getComputedStyle(wrapper);
+      const probe = doc.createElement('span');
+      probe.style.display = 'none';
+      wrapper.append(probe);
+      const resolveVar = (...names) => {
+        for (const name of names) {
+          if (!hostStyle.getPropertyValue(name).trim()) continue;
+          probe.style.color = '';
+          probe.style.color = `var(${name})`;
+          const computed = win.getComputedStyle(probe).color;
+          if (computed) return computed;
+        }
+        return '';
+      };
+      let inheritedBg = '';
+      for (let node = wrapper; node; node = node.parentElement) {
+        const bg = win.getComputedStyle(node).backgroundColor;
+        if (bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)') {inheritedBg = bg;break;}
+      }
+      try {
+        return {
+          dark,
+          vars: {
+            '--obs-bg': resolveVar('--background-primary') || inheritedBg || (dark ? '#1e1e1e' : '#ffffff'),
+            '--obs-bg-alt': resolveVar('--background-primary-alt', '--background-secondary') || (dark ? '#242424' : '#f9f9f9'),
+            '--obs-bg-secondary': resolveVar('--background-secondary', '--background-primary-alt') || (dark ? '#262626' : '#f3f3f3'),
+            '--obs-bg-code': resolveVar('--code-background', '--background-primary-alt', '--background-secondary') || (dark ? '#262626' : '#f3f3f3'),
+            '--obs-border': resolveVar('--background-modifier-border', '--divider-color') || (dark ? '#363636' : 'rgba(13,13,13,.1)'),
+            '--obs-text': resolveVar('--text-normal') || (dark ? '#dadada' : '#0d0d0d'),
+            '--obs-text-muted': resolveVar('--text-muted') || (dark ? '#b3b3b3' : '#5d5d5d'),
+            '--obs-text-faint': resolveVar('--text-faint') || (dark ? '#888888' : '#8f8f8f'),
+            '--obs-accent': resolveVar('--text-accent', '--interactive-accent') || (dark ? '#8ab4f8' : '#2964aa'),
+            '--obs-accent-bg': resolveVar('--interactive-accent') || (dark ? '#8ab4f8' : '#0d0d0d'),
+            '--obs-on-accent': resolveVar('--text-on-accent') || (dark ? '#1e1e1e' : '#ffffff'),
+            '--obs-control-bg': resolveVar('--background-modifier-form-field', '--background-secondary') || (dark ? '#262626' : '#ffffff'),
+          }
+        };
+      } finally {probe.remove();}
+    };
+    const setTheme = () => {
+      const theme = readTheme();
+      frame.style.colorScheme = theme.dark ? 'dark' : 'light';
+      frame.contentWindow?.postMessage({type:'dil:theme', dark:theme.dark, vars:theme.vars}, '*');
+    };
     this.themeObserver = new win.MutationObserver(setTheme);
-    this.themeObserver.observe(doc.body,{attributes:true,attributeFilter:['class']});
+    this.themeObserver.observe(doc.body,{attributes:true,attributeFilter:['class','style']});
+    this.cssRef = this.plugin.app.workspace?.on?.('css-change', setTheme) || null;
 
     this.receive = e => {
       if (e.source !== frame.contentWindow || e.origin !== 'null') return;
@@ -183,7 +244,7 @@ class Card extends MarkdownRenderChild {
         win.clearTimeout(this.timer);message.hidden = true;if (this.poster) this.poster.hidden = true;
         frame.style.height = `${Math.min(2400, Math.ceil(d.height))}px`;frame.style.visibility = '';
       } else if (d?.type === 'dil:file-citation' && ready && targets?.has(d.file)) {
-        void papers.openCitation(targets.get(d.file),this.note).catch(console.error);
+        void papers.openCitation(targets.get(d.file),notePath).catch(console.error);
       } else if (d?.type === 'dil:error') this.fail();
       else if (d?.type === 'dil:state' && ready && typeof d.key === 'string' && d.key.length <= 256 && (group.state.has(d.key) || group.state.size < 256)) {
         let value;try {const json = JSON.stringify(d.value);if (json?.length > 64000) return;value = JSON.parse(json);} catch {return;}

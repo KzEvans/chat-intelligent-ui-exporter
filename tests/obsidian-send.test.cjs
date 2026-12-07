@@ -213,3 +213,89 @@ test('the copy-adjacent button sends only its answer and prompt, with local PDF 
     assert.ok(sidebar.host.hidden);
   } finally {dom.window.close();}
 });
+
+test('answer action bar button handles tooltip wrappers, aria-label-only rows, combined turns, and ignores code copy buttons',async()=>{
+  const dom=new JSDOM('<main></main>',{url:'https://chatgpt.com/c/rows',runScripts:'outside-only'}),w=dom.window;
+  try {
+    w.fetch=async path=>({ok:true,json:async()=>path==='/api/auth/session'?{accessToken:'t'}:{title:'Rows',current_node:'a3',mapping:{}}});
+    w.chrome={runtime:{sendMessage:async()=>({id:7}),onConnect:{addListener(){}}}};
+    w.ChatExportResident=true;
+    for(const f of ['fast-text.js','settings.js','ui-kit.js','obsidian-send.js','fast-content.js'])
+      w.eval(fs.readFileSync('extension/'+f,'utf8'));
+    w.document.querySelector('main').innerHTML=
+      // 1) Tooltip-wrapped button with inner icon span
+      '<article id="wrapped" data-turn="assistant" data-chatgpt-search-message-ids="a1">' +
+        '<pre><button aria-label="Copy"><svg width="16" height="16"></svg></button></pre>' +
+        '<div class="action-row">' +
+          '<span class="tip"><button class="icon-btn" data-testid="copy-turn-action-button"><span class="inner-box"><svg class="icon-svg" width="18" height="18"></svg></span></button></span>' +
+          '<span class="tip"><button class="icon-btn" data-testid="share-turn-action-button"><svg width="18" height="18"></svg></button></span>' +
+        '</div>' +
+      '</article>' +
+      // 2) aria-label-only action bar (no data-testid) + plain data-response-body
+      '<div id="ariaOnly" data-turn-key="t2" data-response-body="a2">' +
+        '<div class="action-row">' +
+          '<button class="icon-btn" aria-label="复制"><svg width="20" height="20"></svg></button>' +
+          '<button class="icon-btn" aria-label="朗读"><svg width="20" height="20"></svg></button>' +
+          '<button class="icon-btn" aria-label="分享"><svg width="20" height="20"></svg></button>' +
+        '</div>' +
+      '</div>' +
+      // 3) Combined user+assistant turn: must inject into assistant bottom row, NOT user hover row
+      '<div id="combined" data-turn-key="t3" data-chatgpt-search-message-ids="q3 a3">' +
+        '<div class="user-row"><button class="user-btn" data-testid="copy-turn-action-button"><svg width="16" height="16"></svg></button></div>' +
+        '<div class="assistant-row">' +
+          '<button class="asst-btn" aria-label="Copy"><svg width="20" height="20"></svg></button>' +
+          '<button class="asst-btn" aria-label="Read aloud"><svg width="20" height="20"></svg></button>' +
+        '</div>' +
+      '</div>';
+    const until=async predicate=>{for(let i=0;i<100&&!predicate();i++)await new Promise(r=>setTimeout(r,10));assert.ok(predicate());};
+    await until(()=>w.document.querySelectorAll('button[data-archive-owned="obsidian-turn"]').length===3);
+    // 1) Inserted as sibling of tooltip wrapper inside .action-row, preserving inner span wrapper
+    const b1=w.document.querySelector('#wrapped .action-row > button[data-archive-owned="obsidian-turn"]');
+    assert.ok(b1,'button sits directly in flex row after tooltip wrapper');
+    assert.equal(b1.firstElementChild.className,'inner-box');
+    assert.equal(b1.querySelector('svg').getAttribute('width'),'18');
+    assert.equal(w.document.querySelector('#wrapped pre button[data-archive-owned="obsidian-turn"]'),null);
+    // 2) Inserted after aria-label="复制" button
+    const b2=w.document.querySelector('#ariaOnly .action-row > button[data-archive-owned="obsidian-turn"]');
+    assert.ok(b2);
+    assert.equal(b2.previousElementSibling.getAttribute('aria-label'),'复制');
+    // 3) Inserted in assistant-row, NOT user-row
+    assert.equal(w.document.querySelector('#combined .user-row button[data-archive-owned="obsidian-turn"]'),null);
+    const b3=w.document.querySelector('#combined .assistant-row > button[data-archive-owned="obsidian-turn"]');
+    assert.ok(b3);
+    assert.equal(b3.className,'asst-btn');
+  } finally {dom.window.close();}
+});
+
+test('paperFolder resolves unique paper folder by citation, conversation context, source_pdf key, or DOI/title',async()=>{
+  function memDir(entries={}){
+    return {
+      kind:'directory',
+      async getDirectoryHandle(name){if(!(name in entries)||entries[name].kind!=='directory')throw Error('missing');return entries[name];},
+      async *entries(){for(const [k,v] of Object.entries(entries))yield [k,v];}
+    };
+  }
+  const memFile=text=>({kind:'file',async getFile(){return {slice:()=>({text:async()=>text})};}});
+  const vault=memDir({
+    wiki:memDir({
+      papers:memDir({
+        '自适应聚合物网络':memDir({
+          'Sanoja.md':memFile('---\ntype: "paper"\ntitle: "Why is mechanical fatigue different from toughness in elastomers? The role of damage by polymer chain scission"\nzotero_attachment: "YL2NL4FD"\nsource_pdf: "[[sources/literature/pdf/自适应聚合物网络/Sanoja (YL2NL4FD).pdf]]"\n---\n'),
+          'Wang.md':memFile('---\ntype: "paper"\ntitle: "Ordered nanoplastic-elastomer networks resolve conflict between softness and stability"\nzotero_attachment: "H49JZ3QH"\ndoi: "10.1038/s41467-026-73807-5"\nsource_pdf: "[[sources/literature/pdf/自适应聚合物网络/Wang (47VMFM3E).pdf]]"\n---\n'),
+        }),
+        'DEA':memDir({
+          'Duduta.md':memFile('---\ntype: "paper"\ntitle: "Realizing the potential of dielectric elastomer artificial muscles"\nzotero_attachment: "9QB2IJV6"\ndoi: "10.1073/pnas.1815053116"\n---\n'),
+        }),
+      })
+    })
+  });
+  assert.equal(await ob.paperFolder(vault,[{file:'Sanoja (YL2NL4FD).pdf'}]),'wiki/papers/自适应聚合物网络');
+  assert.equal(await ob.paperFolder(vault,[{file:'Renamed (47VMFM3E).pdf'}]),'wiki/papers/自适应聚合物网络');
+  assert.equal(await ob.paperFolder(vault,[{file:'Duduta (9QB2IJV6).pdf',context:true}]),'wiki/papers/DEA');
+  // Ambiguous across two papers -> null
+  assert.equal(await ob.paperFolder(vault,[{file:'Sanoja (YL2NL4FD).pdf'},{file:'Duduta (9QB2IJV6).pdf'}]),null);
+  // DOI fallback when no PDF citation exists
+  assert.equal(await ob.paperFolder(vault,[],{meta:{title:'Notes'},md:'Paper DOI 10.1073/pnas.1815053116 discusses DEA.'}),'wiki/papers/DEA');
+  // Exact title fallback when no PDF or DOI exists
+  assert.equal(await ob.paperFolder(vault,[],{meta:{title:'Summary'},md:'Discussion of Why is mechanical fatigue different from toughness in elastomers? The role of damage by polymer chain scission.'}),'wiki/papers/自适应聚合物网络');
+});

@@ -1,7 +1,7 @@
 {
   "id": "chat-intelligent-ui",
   "name": "Chat Intelligent UI",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "minAppVersion": "1.6.0",
   "description": "Replay ChatGPT cards and connect exported answers to source papers.",
   "author": "Chat Intelligent UI Exporter contributors",

@@ -1066,8 +1066,10 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
       const result=await build(true,'obsidian',selected);
       assertCurrent();
       await deliverObsidian(result,{waitForWrite:true,onWritten:m=>{
-        const where=String(m.path||'').split('/').slice(1,-2);
-        status.replaceChildren(t('obs.turnSaved')+(where.length?' → '+where.at(-1):''));status.title=where.join('/');
+        const segs=String(m.path||'').split('/').slice(1);
+        const isStandalone=segs.length>=2&&segs.at(-1)===segs.at(-2)+'.md';
+        const where=isStandalone?segs.slice(0,-2):segs.slice(0,-1);
+        status.replaceChildren(t('obs.turnSaved')+(where.length?' → '+where.at(-1):''));status.title=segs.join('/');
         if(String(m.url).startsWith('obsidian://open?')){
           const link=document.createElement('a');link.href=m.url;link.textContent=t('obs.turnOpen');status.append(' · ',link);
         }

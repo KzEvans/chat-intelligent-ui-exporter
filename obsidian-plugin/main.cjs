@@ -3,9 +3,9 @@ const {Plugin, MarkdownRenderChild, TFile} = require('obsidian');
 const {PaperLinks} = require('./papers.cjs');
 // Replaced at build time with the renderer used by the extension's HTML export.
 const RUNTIME = '__CHAT_UI_RUNTIME__';
-const MODEL = /^ui\/chat-ui-[1-9]\d{0,5}\.json$/;
-const POSTER = /^assets\/card-[\w-]{1,100}\.png$/;
-const ASSET = /^(?:assets|files)\/[\p{L}\p{N}_. -]+\.(?:png|jpe?g|gif|webp|svg|avif)$/iu;
+const MODEL = /^(?:chat-ui\/[\w-]{1,64}\/)?ui\/chat-ui-[\w-]{1,64}\.json$/;
+const POSTER = /^(?:chat-ui\/[\w-]{1,64}\/)?assets\/card-[\w-]{1,100}\.png$/;
+const ASSET = /^(?:chat-ui\/[\w-]{1,64}\/)?(?:assets|files)\/[\p{L}\p{N}_. -]+\.(?:png|jpe?g|gif|webp|svg|avif)$/iu;
 const MAX_MODEL = 8 * 1024 * 1024, MAX_IMAGE = 16 * 1024 * 1024;
 const safeScript = text => text.replace(/<\/script/gi, '<\\/script');
 

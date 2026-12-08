@@ -299,3 +299,156 @@ test('paperFolder resolves unique paper folder by citation, conversation context
   // Exact title fallback when no PDF or DOI exists
   assert.equal(await ob.paperFolder(vault,[],{meta:{title:'Summary'},md:'Discussion of Why is mechanical fatigue different from toughness in elastomers? The role of damage by polymer chain scission.'}),'wiki/papers/自适应聚合物网络');
 });
+
+test('writePaperJob replaces existing Paper Workbench note (preserving properties & handwritten notes) and creates new ones from zotero-doc.json',async()=>{
+  function rwDir(name='vault', initial={}){
+    const dirs=new Map(), files=new Map();
+    for(const [k,v] of Object.entries(initial)){
+      if(v && v.kind==='directory') dirs.set(k,v);
+      else files.set(k, typeof v==='string' ? new Blob([v]) : v);
+    }
+    return {
+      name, kind:'directory', dirs, files,
+      async getDirectoryHandle(n,{create=false}={}){
+        if(!dirs.has(n)){if(!create)throw Object.assign(Error('missing'),{name:'NotFoundError'});dirs.set(n,rwDir(n));}
+        return dirs.get(n);
+      },
+      async getFileHandle(n,{create=false}={}){
+        if(!files.has(n)&&!create)throw Object.assign(Error('missing'),{name:'NotFoundError'});
+        return {
+          async getFile(){const b=files.get(n);return {slice:()=>({text:async()=>b.text()}),text:async()=>b.text()};},
+          async createWritable(){return {write:async blob=>files.set(n,blob),close:async()=>{}};}
+        };
+      },
+      async *entries(){
+        for(const [k,v] of dirs) yield [k,v];
+        for(const [k,v] of files) yield [k,{kind:'file',async getFile(){return {slice:()=>({text:async()=>v.text()}),text:async()=>v.text()};}}];
+      }
+    };
+  }
+  const existingSanoja = [
+    '---',
+    'type: "paper"',
+    'status: "draft"',
+    'title: "Why is mechanical fatigue different from toughness in elastomers? The role of damage by polymer chain scission"',
+    'display_title: "2026-12-02 - Gabriel E Sanoja - Why is mechanical fatigue different from toughness in elastomers? The role of damage by polymer chain scission"',
+    'zotero_item: "6SK4MUZA"',
+    'zotero_attachment: "YL2NL4FD"',
+    'source_pdf: "[[sources/literature/pdf/自适应聚合物网络/Sanoja 等 - 2021 - Why is mechanical fatigue (YL2NL4FD).pdf]]"',
+    'source_sha256: "8fcd47d9e941dcf1bedd787719fe2c0cbfe9e8af6771c4ae49488c386321691d"',
+    'source_id: "paper:YL2NL4FD:8fcd47d9e941dcf1"',
+    'year: "2021"',
+    'journal: "SCIENCE ADVANCES"',
+    '---',
+    '',
+    '# 2026-12-02 - Gabriel E Sanoja - Why is mechanical fatigue different from toughness in elastomers? The role of damage by polymer chain scission',
+    '',
+    '## 研究背景',
+    '',
+    '旧草稿内容。',
+    '',
+    '## 我的理解',
+    '',
+    '我的手写思考。',
+    '',
+    '## 段落批注',
+    '',
+    '> [!quote] [[Sanoja.pdf#page=1|p.1]] %%pw:f0ac4af9ef49%%',
+    '荧光法探究牺牲键断裂'
+  ].join('\n');
+  const manifest = JSON.stringify({
+    items: [
+      {
+        active:true, attachment_key:'YL2NL4FD', parent_key:'6SK4MUZA',
+        collection_path:'自适应聚合物网络',
+        creators:['Gabriel E Sanoja'], year:'2021', journal:'SCIENCE ADVANCES', doi:'',
+        title:'Why is mechanical fatigue different from toughness in elastomers? The role of damage by polymer chain scission',
+        destination:'sources/literature/pdf/自适应聚合物网络/Sanoja 等 - 2021 - Why is mechanical fatigue (YL2NL4FD).pdf',
+        source_filename:'Sanoja 等 - 2021 - Why is mechanical fatigue.pdf',
+        sha256:'8fcd47d9e941dcf1bedd787719fe2c0cbfe9e8af6771c4ae49488c386321691d'
+      },
+      {
+        active:true, attachment_key:'JF8RCGAM', parent_key:'P9999999',
+        collection_path:'自适应聚合物网络',
+        creators:['Zheqi Chen'], year:'2024', journal:'Nature Materials', doi:'10.1038/example',
+        title:'Rubber-glass nanocomposites fabricated using mixed emulsions',
+        destination:'sources/literature/pdf/自适应聚合物网络/Chen 等 - 2024 - Rubber-glass (JF8RCGAM).pdf',
+        source_filename:'Chen 等 - 2024 - Rubber-glass.pdf',
+        sha256:'1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff'
+      }
+    ]
+  });
+  const vault = rwDir('Obsidian Vault', {
+    wiki: rwDir('wiki', {
+      papers: rwDir('papers', {
+        '自适应聚合物网络': rwDir('自适应聚合物网络', {
+          '2026-12-02 - Gabriel E Sanoja - Why is mechanical fatigue.md': existingSanoja
+        })
+      })
+    }),
+    sources: rwDir('sources', {
+      literature: rwDir('literature', {
+        manifests: rwDir('manifests', {'zotero-doc.json': manifest})
+      })
+    })
+  });
+  const exportMd = [
+    '---',
+    'title: 为什么弹性体的机械疲劳与韧性不同',
+    'source: https://chatgpt.com/c/sanoja',
+    '---',
+    '',
+    '# 为什么弹性体的机械疲劳与韧性不同',
+    '',
+    '## ChatGPT',
+    '',
+    '新解读内容。',
+    '',
+    '```chat-ui',
+    '{"v":1,"source":"ui/chat-ui-1.json","card":0,"poster":"assets/card-1.png"}',
+    '```',
+    '',
+    '> [!note]- 交互卡片',
+    '> ![交互卡片](assets/card-1.png)'
+  ].join('\n');
+  const job = {
+    meta:{title:'为什么弹性体的机械疲劳与韧性不同', source:'https://chatgpt.com/c/sanoja', exportedAt:'2026-12-08T11:00:00.000Z'},
+    md:exportMd,
+    files:[
+      {path:'assets/card-1.png', blob:new Blob(['png'])},
+      {path:'ui/chat-ui-1.json', blob:new Blob([JSON.stringify({format:'chat-ui-v1',dil:{code:'x'},images:{a:'assets/img-1.png'}})])},
+      {path:'ui/citations.json', blob:new Blob([JSON.stringify([{file:'Sanoja 等 - 2021 - Why is mechanical fatigue.pdf'}])])}
+    ]
+  };
+  // 1) Matches existing Sanoja note via source_filename (even without Zotero key suffix!) and replaces body while keeping properties + handwritten notes
+  const t1 = await ob.resolvePaperTarget(vault, [{file:'Sanoja 等 - 2021 - Why is mechanical fatigue.pdf'}], job);
+  assert.equal(t1.notePath, 'wiki/papers/自适应聚合物网络/2026-12-02 - Gabriel E Sanoja - Why is mechanical fatigue.md');
+  const r1 = await ob.writePaperJob(vault, t1, job);
+  assert.equal(r1.replaced, true);
+  assert.equal(r1.notePath, t1.notePath);
+  const writtenSanoja = await at(vault, t1.notePath).text();
+  assert.match(writtenSanoja, /zotero_attachment: "YL2NL4FD"/);
+  assert.match(writtenSanoja, /source_id: "paper:YL2NL4FD:8fcd47d9e941dcf1"/);
+  assert.match(writtenSanoja, /chat_ui_key: "YL2NL4FD"/);
+  assert.match(writtenSanoja, /新解读内容/);
+  assert.doesNotMatch(writtenSanoja, /旧草稿内容/);
+  assert.match(writtenSanoja, /我的手写思考/);
+  assert.match(writtenSanoja, /荧光法探究牺牲键断裂/);
+  assert.match(writtenSanoja, /"source":"chat-ui\/YL2NL4FD\/ui\/chat-ui-1\.json"/);
+  assert.match(writtenSanoja, /!\[交互卡片\]\(chat-ui\/YL2NL4FD\/assets\/card-1\.png\)/);
+  const rewrittenModel = JSON.parse(await at(vault, 'wiki/papers/自适应聚合物网络/chat-ui/YL2NL4FD/ui/chat-ui-1.json').text());
+  assert.equal(rewrittenModel.images.a, 'chat-ui/YL2NL4FD/assets/img-1.png');
+
+  // 2) Matches Zotero paper without an existing note -> creates canonical Paper Workbench note under wiki/papers/自适应聚合物网络/
+  const t2 = await ob.resolvePaperTarget(vault, [{file:'Chen 等 - 2024 - Rubber-glass (JF8RCGAM).pdf'}], job);
+  assert.equal(t2.existingPath, null);
+  assert.match(t2.notePath, /^wiki\/papers\/自适应聚合物网络\/\d{4}-\d{2}-\d{2} - Zheqi Chen - Rubber-glass nanocomposites fabricated using mixed emulsions\.md$/);
+  const r2 = await ob.writePaperJob(vault, t2, job);
+  assert.equal(r2.replaced, false);
+  const createdNote = await at(vault, t2.notePath).text();
+  assert.match(createdNote, /type: "paper"/);
+  assert.match(createdNote, /zotero_item: "P9999999"/);
+  assert.match(createdNote, /zotero_attachment: "JF8RCGAM"/);
+  assert.match(createdNote, /source_id: "paper:JF8RCGAM:1111222233334444"/);
+  assert.match(createdNote, /chat_ui_key: "JF8RCGAM"/);
+});

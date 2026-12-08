@@ -50,10 +50,10 @@ async function check() {
         processSection(el,{sourcePath:'Chat/Note.md',getSectionInfo:()=>({text:original,lineStart:start,lineEnd:end})});
       }
       const ctx={sourcePath:'Chat/Note.md',addChild:c=>c.onload()};
-      for (const [id, source, card, poster] of [['a','ui/chat-ui-1.json',0],['b','ui/chat-ui-1.json',1],['grid','ui/chat-ui-3.json',0],['broken','ui/chat-ui-2.json',0,'assets/card-broken-1.png']]) {
+      for (const [id, source, card, poster] of [['a','ui/chat-ui-1.json',0],['b','ui/chat-ui-1.json',1],['grid','chat-ui/YL2NL4FD/ui/chat-ui-3.json',0],['broken','ui/chat-ui-2.json',0,'assets/card-broken-1.png']]) {
         processBlock(JSON.stringify({v:1,source,card,poster}),document.getElementById(id),ctx);
       }
-    }, {runtime:bundle(),models:{'Chat/ui/chat-ui-1.json':model({code:DEMO}), 'Chat/ui/chat-ui-2.json':model({code:broken}), 'Chat/ui/chat-ui-3.json':model({code:GRID}), 'Chat/assets/card-broken-1.png':'data:image/png;base64,iVBORw0KGgo='}});
+    }, {runtime:bundle(),models:{'Chat/ui/chat-ui-1.json':model({code:DEMO}), 'Chat/ui/chat-ui-2.json':model({code:broken}), 'Chat/chat-ui/YL2NL4FD/ui/chat-ui-3.json':model({code:GRID}), 'Chat/assets/card-broken-1.png':'data:image/png;base64,iVBORw0KGgo='}});
     try {
       await page.waitForFunction(() => ['a','b','grid'].every(id=>document.querySelector(`#${id} iframe`)?.style.visibility === ''), {timeout});
     } catch (e) {throw Error(`${e.message}: ${await page.evaluate(() => document.body.innerText)}\n${consoleErrors.join('\n')}`);}

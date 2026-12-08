@@ -297,3 +297,136 @@ test('auto-moves export folder to matched paper directory, handles collisions, a
     assert.match(notices.at(-1), /移至 wiki\/papers\/自适应聚合物网络/);
   } finally {papers.stop();window.close();}
 });
+
+test('writes/replaces Paper Workbench note directly, preserves handwritten sections, and links citations on paper notes',async()=>{
+  const window = new JSDOM('<main></main>').window;
+  const files = new Map(), folders = new Map(), events = new Map(), notices = [], trashed = [], opened = [];
+  const leaves = {markdown:[], pdf:[]};
+  class TFile {}
+  class TFolder {constructor(path){this.path=path;}}
+  class SuggestModal {setPlaceholder(){} open(){}}
+  class Notice {constructor(text){notices.push(text);}}
+  const module = {exports:{}};
+  const requireObsidian = name => name === 'obsidian' ? {TFile,SuggestModal,Notice} : require(name);
+  new Function('require','module','document',fs.readFileSync('obsidian-plugin/papers.cjs','utf8'))(requireObsidian,module,window.document);
+  const ensureFolder = dir => {if (!folders.has(dir)) folders.set(dir, new TFolder(dir));return folders.get(dir);};
+  const parseFm = text => {
+    const m = /^---\n([\s\S]*?)\n---/.exec(text);
+    if (!m) return undefined;
+    const fm = {};
+    for (const line of m[1].split('\n')) {
+      const kv = /^([A-Za-z_][\w-]*):\s*(.*)$/.exec(line);
+      if (kv) fm[kv[1]] = kv[2].trim().replace(/^"(.*)"$/, '$1');
+    }
+    return fm;
+  };
+  const add = (path, text='', fm) => {
+    const dir = path.slice(0, path.lastIndexOf('/'));
+    const parent = dir ? ensureFolder(dir) : null;
+    const file = Object.assign(new TFile(), {
+      path, parent, text, binary: typeof text === 'string' ? Buffer.from(text) : text,
+      cache:{frontmatter: fm ?? (typeof text === 'string' ? parseFm(text) : undefined)},
+      extension:path.split('.').at(-1),
+      basename:path.split('/').at(-1).replace(/\.md$/,''), stat:{mtime:10,ctime:10,size:text.length}
+    });
+    files.set(path, file);
+    return file;
+  };
+  const emit = (key,...args) => {for (const fn of events.get(key) ?? []) fn(...args);};
+  const on = (group,key,fn) => {const k=group+':'+key;if(!events.has(k))events.set(k,[]);events.get(k).push(fn);};
+  const vault = {
+    on:(n,fn)=>on('vault',n,fn), getFiles:()=>[...files.values()],
+    getMarkdownFiles:()=>[...files.values()].filter(f=>f.extension==='md'),
+    getAbstractFileByPath:p=>files.get(p) ?? folders.get(p) ?? null,
+    cachedRead:async f=>f.text,
+    readBinary:async f=>f.binary,
+    createFolder:async p=>{ensureFolder(p);},
+    create:async (p, text)=>{const f = add(p, text);emit('vault:create', f);return f;},
+    createBinary:async (p, buf)=>add(p, buf),
+    modify:async (f, text)=>{f.text = text;f.cache = {frontmatter: parseFm(text)};emit('vault:modify', f);},
+    modifyBinary:async (f, buf)=>{f.binary = buf;},
+    trash:async item=>{trashed.push(item.path);},
+    adapter:{read:async p=>{const f=files.get(p);if(!f)throw Error('missing');return f.text;}},
+    process:async (file, change)=>{file.text = change(file.text);file.cache = {frontmatter: parseFm(file.text)};emit('cache:changed', file);}
+  };
+  const metadataCache = {
+    on:(n,fn)=>on('cache',n,fn), getFileCache:f=>f.cache,
+    getFirstLinkpathDest:t=>files.get(t) ?? files.get(t+'.md')
+  };
+  const workspace = {
+    on:(n,fn)=>on('workspace',n,fn), onLayoutReady(){},
+    getActiveFile:()=>null, getLeavesOfType:t=>leaves[t],
+    openLinkText:async (...args)=>{opened.push(args);}
+  };
+  const plugin = {
+    app:{workspace,vault,metadataCache,fileManager:{processFrontMatter:async()=>{}}},
+    registerEvent(){}, registerDomEvent(){}, addCommand(){}
+  };
+  const papers = new module.exports.PaperLinks(plugin);
+  papers.start();
+  try {
+    const pdf = add(PDF_FOLDER+'自适应聚合物网络/Sanoja (YL2NL4FD).pdf');
+    const paperPath = PAPER_FOLDER+'自适应聚合物网络/2026-12-02 - Gabriel E Sanoja - Why is mechanical fatigue.md';
+    const paper = add(paperPath, [
+      '---',
+      'type: "paper"',
+      'status: "draft"',
+      'zotero_item: "6SK4MUZA"',
+      'zotero_attachment: "YL2NL4FD"',
+      'source_pdf: "[['+pdf.path+']]"',
+      '---',
+      '',
+      '# 2026-12-02 - Gabriel E Sanoja - Why is mechanical fatigue',
+      '',
+      '## 研究背景',
+      '旧草稿。',
+      '',
+      '## 我的理解',
+      '保留我写的内容。',
+      '',
+      '## 段落批注',
+      '> [!quote] p.1 %%pw:abc%%'
+    ].join('\n'));
+    // 1) Fresh export lands in ChatGPT 对话/ -> auto-writes into Paper Workbench note, rewrites citations, copies assets to chat-ui/YL2NL4FD/, trashes staging folder
+    const exportMd = [
+      '---',
+      'title: Sanoja 解读',
+      'source: https://chatgpt.com/c/sanoja',
+      '---',
+      '',
+      '# Sanoja 解读',
+      '',
+      '新解读 ' + cite('Sanoja (YL2NL4FD).pdf'),
+      '',
+      '```chat-ui',
+      '{"v":1,"source":"ui/chat-ui-1.json","card":0,"poster":"assets/card-1.png"}',
+      '```'
+    ].join('\n');
+    add(EXPORT_FOLDER+'Sanoja/Sanoja.md', exportMd);
+    add(EXPORT_FOLDER+'Sanoja/assets/card-1.png', Buffer.from('PNG'));
+    add(EXPORT_FOLDER+'Sanoja/ui/chat-ui-1.json', JSON.stringify({format:'chat-ui-v1',dil:{code:'x'},images:{img:'assets/pic.png'}}));
+    const sidecar = add(EXPORT_FOLDER+'Sanoja/ui/citations.json', JSON.stringify([{file:'Sanoja (YL2NL4FD).pdf', page:4}]));
+    emit('vault:create', sidecar);
+    await papers.pending.get(EXPORT_FOLDER+'Sanoja/Sanoja.md');
+
+    assert.match(paper.text, /zotero_attachment: "YL2NL4FD"/);
+    assert.match(paper.text, /chat_ui_key: "YL2NL4FD"/);
+    assert.match(paper.text, /新解读 \[\[sources\/literature\/pdf\/自适应聚合物网络\/Sanoja \(YL2NL4FD\)\.pdf#page=4\|Sanoja \(YL2NL4FD\)\.pdf\]\]/);
+    assert.match(paper.text, /"source":"chat-ui\/YL2NL4FD\/ui\/chat-ui-1\.json"/);
+    assert.match(paper.text, /保留我写的内容/);
+    assert.match(paper.text, /%%pw:abc%%/);
+    assert.doesNotMatch(paper.text, /旧草稿/);
+    assert.ok(files.has(PAPER_FOLDER+'自适应聚合物网络/chat-ui/YL2NL4FD/assets/card-1.png'));
+    assert.equal(JSON.parse(files.get(PAPER_FOLDER+'自适应聚合物网络/chat-ui/YL2NL4FD/ui/chat-ui-1.json').text).images.img, 'chat-ui/YL2NL4FD/assets/pic.png');
+    assert.deepEqual(trashed, [EXPORT_FOLDER+'Sanoja']);
+
+    // 2) Paper Workbench note written directly by Edge extension -> papers.cjs recognizes chat-ui/YL2NL4FD/ui/citations.json and rewrites citations
+    paper.text = paper.text.replace(/\[\[sources\/[^\]]+\]\]/, cite('Sanoja (YL2NL4FD).pdf'));
+    papers.states.delete(paper.path);
+    const paperSide = files.get(PAPER_FOLDER+'自适应聚合物网络/chat-ui/YL2NL4FD/ui/citations.json');
+    emit('vault:modify', paperSide);
+    await papers.pending.get(paper.path);
+    assert.match(paper.text, /\[\[sources\/literature\/pdf\/自适应聚合物网络\/Sanoja \(YL2NL4FD\)\.pdf#page=4\|Sanoja \(YL2NL4FD\)\.pdf\]\]/);
+    assert.equal(papers.states.get(paper.path).targets.get('Sanoja (YL2NL4FD).pdf'), pdf.path + '#page=4');
+  } finally {papers.stop();window.close();}
+});

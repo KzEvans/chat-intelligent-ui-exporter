@@ -113,24 +113,197 @@
     return {name, notePath: [...safePath(folder), name, `${name}.md`].join('/'), files: job.files.length, bytes, renamed};
   }
 
-  // Where an answer about a paper goes: the folder of that paper's note under wiki/papers/, found
-  // by the PDFs the answer cites (or, failing that, the PDFs attached or cited anywhere in the chat).
-  // A paper note names its PDF in source_pdf and its Zotero attachment key in zotero_attachment; the
-  // key is also the 「(XXXXXXXX)」 at the end of the PDF's file name. Only one paper may match; with
-  // none or several the note goes to ChatGPT 对话/ and the Obsidian plugin asks which paper.
+  // Where an answer about a paper goes: directly into Paper Workbench's note for that paper under
+  // wiki/papers/ (creating the Paper Workbench note if it only exists in zotero-doc.json, or
+  // replacing its generated body while keeping its YAML properties and user handwritten sections).
+  // Card JSON and image assets are isolated under <paperFolder>/chat-ui/<paperKey>/ so sibling
+  // paper notes in the same folder never overwrite one another. With no unique paper match, the
+  // export falls back to ChatGPT 对话/<title>/<title>.md.
   const PAPERS = ['wiki', 'papers'];
+  const ZOTERO_MANIFEST = ['sources', 'literature', 'manifests', 'zotero-doc.json'];
+  const PROTECTED_HEADINGS = new Set(['\u4eba\u5de5\u590d\u6838', 'Human Review', '\u63d0\u95ee', '\u6211\u7684\u7406\u89e3', '\u6bb5\u843d\u6279\u6ce8']);
+  const MY_UNDERSTANDING = '\u6211\u7684\u7406\u89e3';
   const pdfKey = name => /\(([A-Z0-9]{8})\)\.pdf$/i.exec(name)?.[1].toUpperCase();
   const pdfName = value => String(value ?? '').replace(/^\[\[|\]\]$/g, '').split(/[|#]/)[0].trim().split('/').pop().normalize('NFC');
   const normText = value => String(value ?? '').replace(/<[^>]+>/g, '').normalize('NFKC').toLowerCase().replace(/[\s\u00a0]+/g, ' ').trim();
+  const stripHtml = value => String(value ?? '').replace(/<[^>]+>/g, '').trim();
+  const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const localIso = (d = new Date()) => {
+    const off = -d.getTimezoneOffset(), sign = off >= 0 ? '+' : '-', abs = Math.abs(off);
+    return `${localDate(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
+  };
+  function pwFileName(name, maxBytes = 220) {
+    let s = stripHtml(name).replace(/[\\/:*?"<>|[\]\x00-\x1f]/g, '_').replace(/\s+/g, ' ').replace(/^[ ._]+|[ ._]+$/g, '') || 'Untitled';
+    const enc = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+    if (enc) {
+      while (enc.encode(s).length > maxBytes && s.length > 1) s = Array.from(s).slice(0, -1).join('').replace(/[ ._]+$/, '');
+    }
+    return s || 'Untitled';
+  }
+  function shortKey(input) {
+    let h = 2166136261;
+    for (const ch of String(input || '')) {h ^= ch.codePointAt(0);h = Math.imul(h, 16777619);}
+    return 'p' + (h >>> 0).toString(36);
+  }
+  function splitFrontmatter(text) {
+    const clean = String(text ?? '').replace(/^\uFEFF/, '');
+    const m = /^(---[ \t]*\r?\n)([\s\S]*?)(\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$))/.exec(clean);
+    if (!m) return {raw: '', fmBlock: '', body: clean};
+    return {raw: m[0], fmBlock: m[2], body: clean.slice(m[0].length)};
+  }
   function frontmatter(text) {
-    const head = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(text);
+    const {fmBlock} = splitFrontmatter(text);
     const fm = {};
-    if (!head) return fm;
-    for (const line of head[1].split(/\r?\n/)) {
+    if (!fmBlock) return fm;
+    for (const line of fmBlock.split(/\r?\n/)) {
       const m = /^([A-Za-z_][\w-]*):[ \t]*(.*)$/.exec(line);
-      if (m) fm[m[1]] = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
+      if (m) {
+        const raw = m[2].trim();
+        fm[m[1]] = raw === 'null' || raw === '~' ? '' : raw.replace(/^(['"])(.*)\1$/, '$2');
+      }
     }
     return fm;
+  }
+  function upsertFrontmatter(fmBlock, updates) {
+    const lines = fmBlock ? fmBlock.split(/\r?\n/) : [];
+    for (const [key, val] of Object.entries(updates)) {
+      if (val === undefined || val === null || val === '') continue;
+      const formatted = `${key}: ${JSON.stringify(String(val))}`;
+      const idx = lines.findIndex(l => new RegExp(`^${key}:[ \\t]*`).test(l));
+      if (idx >= 0) lines[idx] = formatted;
+      else lines.push(formatted);
+    }
+    return `---\n${lines.join('\n')}\n---`;
+  }
+  function buildPaperFrontmatter(item, displayTitle, paperKey, meta, now = new Date()) {
+    const cleanTitle = stripHtml(item.title || displayTitle);
+    const sha = String(item.sha256 || '').trim();
+    const att = String(item.attachment_key || '').trim();
+    const scalar = v => v === null || v === undefined || v === '' ? 'null' : typeof v === 'boolean' || typeof v === 'number' ? String(v) : JSON.stringify(String(v));
+    const entries = [
+      ['type', 'paper'],
+      ['status', 'draft'],
+      ['title', cleanTitle],
+      ['display_title', displayTitle],
+      ['generated_date', localDate(now)],
+      ['generated_at', localIso(now)],
+      ['zotero_item', item.parent_key || null],
+      ['zotero_attachment', att || null],
+      ['doi', item.doi || null],
+      ['source_pdf', item.destination ? `[[${item.destination}]]` : null],
+      ['source_sha256', sha || null],
+      ['source_id', sha ? `paper:${att || 'local'}:${sha.slice(0, 16)}` : null],
+      ['year', item.year ? String(item.year) : null],
+      ['journal', item.journal || null],
+      ['issn', item.issn || null],
+      ['impact_factor', typeof item.impact_factor === 'number' ? item.impact_factor : null],
+      ['impact_factor_year', item.impact_factor_year ? String(item.impact_factor_year) : null],
+      ['impact_factor_source', item.impact_factor_source || null],
+      ['impact_factor_retrieved_at', item.impact_factor_retrieved_at || null],
+      ['supporting_information', []],
+      ['reviewed', false],
+      ['concepts', []],
+      ['materials', []],
+      ['methods', []],
+      ['phenomena', []],
+      ['chat_ui_key', paperKey],
+      ...(meta?.source ? [['chatgpt_source', meta.source]] : []),
+      ...(meta?.exportedAt ? [['chatgpt_exported_at', meta.exportedAt]] : [])
+    ];
+    return '---\n' + entries.map(([k, v]) => `${k}: ${Array.isArray(v) ? '[]' : scalar(v)}`).join('\n') + '\n---';
+  }
+  function extractProtectedSections(body) {
+    const text = String(body || '');
+    const headings = [];
+    let fence = null, offset = 0;
+    for (const rawLine of text.split(/(?<=\n)/)) {
+      const line = rawLine.replace(/\r?\n$/, '');
+      const open = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fence) {
+        if (open && open[1][0] === fence[0] && open[1].length >= fence.length && !open[2].trim()) fence = null;
+      } else if (open) {
+        fence = open[1];
+      } else {
+        const h = /^(#{1,6})[ \t]+(.+?)[ \t]*#*$/.exec(line);
+        if (h) headings.push({level: h[1].length, text: h[2].trim(), index: offset});
+      }
+      offset += rawLine.length;
+    }
+    const ranges = [];
+    headings.forEach((h, i) => {
+      if (!PROTECTED_HEADINGS.has(h.text)) return;
+      const next = headings.slice(i + 1).find(c => c.level <= h.level);
+      ranges.push([h.index, next ? next.index : text.length]);
+    });
+    for (const re of [/<!-- user-notes:start -->[\s\S]*?<!-- user-notes:end -->/g, /<!-- intensive-reading:([^:]+):start -->[\s\S]*?<!-- intensive-reading:\1:end -->/g]) {
+      for (const m of text.matchAll(re)) ranges.push([m.index, m.index + m[0].length]);
+    }
+    const merged = [];
+    for (const [s, e] of ranges.sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+      const prev = merged.at(-1);
+      if (prev && s <= prev[1]) prev[1] = Math.max(prev[1], e);
+      else merged.push([s, e]);
+    }
+    return merged.map(([s, e]) => text.slice(s, e).trimEnd()).filter(Boolean);
+  }
+  function rewriteExportMarkdown(md, prefix) {
+    const cleanPrefix = String(prefix || '').replace(/^\/+|\/+$/g, '');
+    if (!cleanPrefix) return md;
+    const withBlocks = String(md || '').replace(/```chat-ui\r?\n([^\r\n]+)\r?\n```/g, (whole, json) => {
+      try {
+        const block = JSON.parse(json);
+        if (typeof block.source === 'string' && block.source.startsWith('ui/')) block.source = `${cleanPrefix}/${block.source}`;
+        if (typeof block.poster === 'string' && block.poster.startsWith('assets/')) block.poster = `${cleanPrefix}/${block.poster}`;
+        return '```chat-ui\n' + JSON.stringify(block) + '\n```';
+      } catch {return whole;}
+    });
+    return withBlocks.replace(/\]\(((?:assets|files|ui)\/[^)\r\n]+)\)/g, `](${cleanPrefix}/$1)`);
+  }
+  async function rewriteExportFiles(files, prefix) {
+    const cleanPrefix = String(prefix || '').replace(/^\/+|\/+$/g, '');
+    const out = [];
+    for (const f of files || []) {
+      const parts = safePath(f.path);
+      if (!parts.length) continue;
+      const rel = parts.join('/');
+      let blob = f.blob;
+      if (cleanPrefix && /^ui\/chat-ui-[\w-]+\.json$/.test(rel) && blob) {
+        try {
+          const model = JSON.parse(await blob.text());
+          if (model?.images && typeof model.images === 'object') {
+            for (const [k, v] of Object.entries(model.images)) {
+              if (typeof v === 'string' && /^(?:assets|files)\//.test(v)) model.images[k] = `${cleanPrefix}/${v}`;
+            }
+            blob = new Blob([JSON.stringify(model)], {type: 'application/json'});
+          }
+        } catch {}
+      }
+      out.push({path: cleanPrefix ? `${cleanPrefix}/${rel}` : rel, origPath: f.path, blob});
+    }
+    // Write citations.json last so Obsidian sees all card JSONs and assets already on disk.
+    out.sort((a, b) => (a.origPath === 'ui/citations.json' ? 1 : 0) - (b.origPath === 'ui/citations.json' ? 1 : 0));
+    return out;
+  }
+  function mergePaperNote({existingText, exportMd, target, meta, now = new Date()}) {
+    const {body: rawExportBody} = splitFrontmatter(exportMd);
+    const cleanedBody = rewriteExportMarkdown(rawExportBody.replace(/^\s*#[ \t]+[^\n]*\r?\n?/, '').trim(), target.assetPrefix);
+    if (existingText) {
+      const {fmBlock, body: oldBody} = splitFrontmatter(existingText);
+      const fm = upsertFrontmatter(fmBlock, {
+        chat_ui_key: target.paperKey,
+        chatgpt_source: meta?.source,
+        chatgpt_exported_at: meta?.exportedAt
+      });
+      const heading = /^\s*(#[ \t]+[^\n]+)/.exec(oldBody)?.[1] || `# ${target.displayTitle || target.name}`;
+      const kept = extractProtectedSections(oldBody);
+      const hasMy = kept.some(sec => new RegExp(`^##[ \\t]+${MY_UNDERSTANDING}\\s*$`, 'm').test(sec));
+      const tail = kept.length
+        ? (hasMy ? kept.join('\n\n') : `## ${MY_UNDERSTANDING}\n\n` + kept.join('\n\n'))
+        : `## ${MY_UNDERSTANDING}`;
+      return `${fm}\n\n${heading}\n\n${cleanedBody}\n\n${tail}\n`;
+    }
+    const fm = buildPaperFrontmatter(target.zotero || {}, target.displayTitle || target.name, target.paperKey, meta, now);
+    return `${fm}\n\n# ${target.displayTitle || target.name}\n\n${cleanedBody}\n\n## ${MY_UNDERSTANDING}\n`;
   }
   async function paperNotes(vault) {
     let dir = vault;
@@ -138,54 +311,186 @@
     const notes = [];
     async function walk(handle, path, depth) {
       for await (const [name, entry] of handle.entries()) {
-        if (name.startsWith('.') || name === 'images' || name === 'assets' || name === 'ui') continue;
+        if (name.startsWith('.') || name === 'images' || name === 'close-reading' || name === 'chat-ui' || name === 'assets' || name === 'ui') continue;
         if (entry.kind === 'directory') {if (depth < 4) await walk(entry, [...path, name], depth + 1);continue;}
         if (!/\.md$/i.test(name)) continue;
         const file = await entry.getFile();
         const fm = frontmatter(await file.slice(0, 16384).text());
-        if (fm.type === 'paper' || fm.source_pdf || fm.zotero_attachment) notes.push({folder: path.join('/'), name, fm});
+        if (fm.type === 'paper' || fm.source_pdf || fm.zotero_attachment) {
+          notes.push({folder: path.join('/'), name, path: [...path, name].join('/'), fm});
+        }
       }
     }
     await walk(dir, PAPERS, 0);
     return notes;
   }
-  async function paperFolder(vault, citations, job) {
+  async function zoteroItems(vault) {
+    try {
+      let dir = vault;
+      for (const part of ZOTERO_MANIFEST.slice(0, -1)) dir = await dir.getDirectoryHandle(part);
+      const file = await (await dir.getFileHandle(ZOTERO_MANIFEST.at(-1))).getFile();
+      const data = JSON.parse(await file.text());
+      return Array.isArray(data?.items) ? data.items.filter(i => i && i.active === true && i.attachment_key) : [];
+    } catch {return [];}
+  }
+  function buildPaperCandidates(notes, items, now = new Date()) {
+    const byAtt = new Map(), byPdf = new Map(), bySha = new Map(), candidates = [];
+    for (const item of items) {
+      const att = String(item.attachment_key || '').toUpperCase();
+      if (att) byAtt.set(att, item);
+      if (item.destination) byPdf.set(pdfName(item.destination), item);
+      if (item.sha256) bySha.set(String(item.sha256).toLowerCase(), item);
+    }
+    const usedItems = new Set();
+    for (const note of notes) {
+      const att = String(note.fm.zotero_attachment || '').toUpperCase();
+      const spdf = note.fm.source_pdf ? pdfName(note.fm.source_pdf) : '';
+      const sha = String(note.fm.source_sha256 || '').toLowerCase();
+      const zotero = (att && byAtt.get(att)) || (spdf && byPdf.get(spdf)) || (sha && bySha.get(sha)) || null;
+      if (zotero) usedItems.add(zotero);
+      const paperKey = safeSegment(note.fm.chat_ui_key || att || zotero?.attachment_key || shortKey(note.path), shortKey(note.path));
+      const baseName = note.name.replace(/\.md$/i, '');
+      candidates.push({
+        existingPath: note.path,
+        notePath: note.path,
+        folder: note.folder,
+        fileName: note.name,
+        name: baseName,
+        displayTitle: note.fm.display_title || baseName,
+        paperKey,
+        assetPrefix: `chat-ui/${paperKey}`,
+        fm: note.fm,
+        zotero
+      });
+    }
+    const today = localDate(now);
+    for (const item of items) {
+      if (usedItems.has(item)) continue;
+      const col = safePath(item.collection_path || '');
+      const folder = [...PAPERS, ...col].join('/');
+      const firstAuthor = (Array.isArray(item.creators) && item.creators[0] ? String(item.creators[0]).trim() : '') || 'Unknown author';
+      const title = stripHtml(item.title || pdfName(item.destination || item.source_filename || '').replace(/\.pdf$/i, '')) || 'Untitled';
+      const displayTitle = `${today} - ${firstAuthor} - ${title}`;
+      const baseName = pwFileName(displayTitle, 220);
+      const fileName = `${baseName}.md`;
+      const paperKey = safeSegment(item.attachment_key || shortKey(`${folder}/${fileName}`), shortKey(fileName));
+      candidates.push({
+        existingPath: null,
+        notePath: `${folder}/${fileName}`,
+        folder,
+        fileName,
+        name: baseName,
+        displayTitle,
+        paperKey,
+        assetPrefix: `chat-ui/${paperKey}`,
+        fm: {
+          type: 'paper',
+          title,
+          display_title: displayTitle,
+          zotero_attachment: item.attachment_key,
+          source_pdf: item.destination ? `[[${item.destination}]]` : '',
+          doi: item.doi || '',
+          year: item.year ? String(item.year) : '',
+          journal: item.journal || ''
+        },
+        zotero: item
+      });
+    }
+    return candidates;
+  }
+  function matchCandidateByPdf(cand, name, key) {
+    const att = String(cand.fm?.zotero_attachment || cand.zotero?.attachment_key || '').toUpperCase();
+    const pdfNames = new Set([
+      cand.fm?.source_pdf ? pdfName(cand.fm.source_pdf) : '',
+      cand.zotero?.destination ? pdfName(cand.zotero.destination) : '',
+      cand.zotero?.destination_name ? pdfName(cand.zotero.destination_name) : '',
+      cand.zotero?.source_filename ? pdfName(cand.zotero.source_filename) : ''
+    ].filter(Boolean));
+    const keys = new Set([att, ...[...pdfNames].map(pdfKey)].filter(Boolean));
+    return (key && keys.has(key)) || pdfNames.has(name);
+  }
+  function matchCandidatesByAuthorYear(candidates, haystack) {
+    const found = new Set();
+    for (const cand of candidates) {
+      const year = String(cand.fm?.year || cand.zotero?.year || '').trim();
+      const firstCreator = Array.isArray(cand.zotero?.creators) && cand.zotero.creators[0]
+        ? String(cand.zotero.creators[0]).trim()
+        : (cand.displayTitle?.split(' - ')[1] || '').trim();
+      const last = firstCreator.split(/\s+/).at(-1)?.toLowerCase() || '';
+      if (!year || !/^\d{4}$/.test(year) || last.length < 3) continue;
+      if (!new RegExp(`\\b${last.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(haystack) || !haystack.includes(year)) continue;
+      const journal = normText(cand.fm?.journal || cand.zotero?.journal || '');
+      const titleWords = normText(cand.fm?.title || cand.zotero?.title || '').split(/[^a-z0-9]+/).filter(w => w.length >= 6);
+      const wordHits = titleWords.filter(w => haystack.includes(w)).length;
+      if ((journal.length >= 5 && haystack.includes(journal)) || wordHits >= 2) found.add(cand);
+    }
+    return found;
+  }
+  async function resolvePaperTarget(vault, citations, job) {
     const list = Array.isArray(citations) ? citations.filter(c => typeof c?.file === 'string' && /\.pdf$/i.test(c.file)) : [];
     const groups = [list.filter(c => !c.context), list.filter(c => c.context)].map(g => new Set(g.map(c => pdfName(c.file))));
     const haystack = normText((job?.meta?.title || '') + '\n' + (job?.md || ''));
     if (!groups.some(g => g.size) && !haystack) return null;
-    const notes = await paperNotes(vault);
+    const [notes, items] = await Promise.all([paperNotes(vault), zoteroItems(vault)]);
+    const candidates = buildPaperCandidates(notes, items);
+    if (!candidates.length) return null;
     for (const names of groups) {
       if (!names.size) continue;
       const found = new Set();
       for (const name of names) {
         const key = pdfKey(name);
-        for (const note of notes) {
-          const attachment = String(note.fm.zotero_attachment || '').toUpperCase();
-          const sourcePdfName = note.fm.source_pdf ? pdfName(note.fm.source_pdf) : '';
-          const sourcePdfKey = sourcePdfName ? pdfKey(sourcePdfName) : '';
-          if ((key && (attachment === key || sourcePdfKey === key)) || (sourcePdfName && sourcePdfName === name)) found.add(note);
-        }
+        for (const cand of candidates) if (matchCandidateByPdf(cand, name, key)) found.add(cand);
       }
-      if (found.size === 1) return [...found][0].folder;
+      if (found.size === 1) return [...found][0];
       if (found.size > 1) return null;
     }
     if (haystack) {
       const byDoi = new Set();
-      for (const note of notes) {
-        const doi = String(note.fm.doi || '').trim().toLowerCase();
-        if (/^10\.\d{4,9}\/\S+/.test(doi) && haystack.includes(doi)) byDoi.add(note);
+      for (const cand of candidates) {
+        const doi = String(cand.fm?.doi || cand.zotero?.doi || '').trim().toLowerCase();
+        if (/^10\.\d{4,9}\/\S+/.test(doi) && haystack.includes(doi)) byDoi.add(cand);
       }
-      if (byDoi.size === 1) return [...byDoi][0].folder;
+      if (byDoi.size === 1) return [...byDoi][0];
       if (byDoi.size > 1) return null;
       const byTitle = new Set();
-      for (const note of notes) {
-        const title = normText(note.fm.title);
-        if (title.length >= 15 && haystack.includes(title)) byTitle.add(note);
+      for (const cand of candidates) {
+        const title = normText(cand.fm?.title || cand.zotero?.title || '');
+        if (title.length >= 15 && haystack.includes(title)) byTitle.add(cand);
       }
-      if (byTitle.size === 1) return [...byTitle][0].folder;
+      if (byTitle.size === 1) return [...byTitle][0];
+      if (byTitle.size > 1) return null;
+      const byAuthorYear = matchCandidatesByAuthorYear(candidates, haystack);
+      if (byAuthorYear.size === 1) return [...byAuthorYear][0];
     }
     return null;
+  }
+  async function paperFolder(vault, citations, job) {
+    const resolved = await resolvePaperTarget(vault, citations, job);
+    return resolved ? resolved.folder : null;
+  }
+  async function writePaperJob(vault, target, job, log = () => {}) {
+    let dir = vault;
+    for (const part of safePath(target.folder)) dir = await dir.getDirectoryHandle(part, {create: true});
+    let existingText = '';
+    try {
+      const existingFile = await (await dir.getFileHandle(target.fileName)).getFile();
+      existingText = await existingFile.text();
+    } catch {}
+    const mergedMd = mergePaperNote({existingText, exportMd: job.md, target, meta: job.meta});
+    const rewrittenFiles = await rewriteExportFiles(job.files, target.assetPrefix);
+    const write = async (parent, file, blob) => {const writable = await (await parent.getFileHandle(file, {create: true})).createWritable();await writable.write(blob);await writable.close();};
+    let bytes = mergedMd.length;const renamed = [];
+    for (const f of rewrittenFiles) {
+      const parts = safePath(f.path);
+      if (!parts.length) continue;
+      let parent = dir;
+      for (const part of parts.slice(0, -1)) parent = await parent.getDirectoryHandle(part, {create: true});
+      await write(parent, parts.at(-1), f.blob);
+      bytes += f.blob.size;
+      log(t('obs.wrote', parts.join('/'), (f.blob.size / 1024).toFixed(0)));
+    }
+    await write(dir, target.fileName, new Blob([mergedMd], {type: 'text/markdown'}));
+    return {name: target.name, notePath: target.notePath, files: rewrittenFiles.length, bytes, renamed, replaced: Boolean(existingText), paperNote: true};
   }
   const jobCitations = async job => {
     const file = job?.files?.find(f => f.path === 'ui/citations.json');
@@ -245,7 +550,8 @@
     // Before writing: the note's path as it will be (a second copy gets 「 2」); after: as written.
     // A folder alone ends in 「 /」 so it too reads as a path.
     const notePath = () => {
-      const name = safeSegment(job?.meta?.title, 'ChatGPT'), where = (target || EXPORT_FOLDER).split('/').join(' / ');
+      if (target?.notePath) return ' / ' + target.notePath.split('/').join(' / ');
+      const name = safeSegment(job?.meta?.title, 'ChatGPT'), where = EXPORT_FOLDER.split('/').join(' / ');
       return job ? ' / '+where+' / '+name+' / '+name+'.md' : ' / '+where+' /';
     };
     async function refresh() {
@@ -264,8 +570,8 @@
         dest(folder.name);show('repick');say(t('obs.firstUse',EXPORT_FOLDER),true);hint(t('obs.setupHint',EXPORT_FOLDER));front();return;
       }
       if (perm === 'granted' && job && !target) {
-        target = await paperFolder(folder, await jobCitations(job), job).catch(e => {log(String(e?.message || e));return null;});
-        if (target) log(t('obs.paperFolder', target));
+        target = await resolvePaperTarget(folder, await jobCitations(job), job).catch(e => {log(String(e?.message || e));return null;});
+        if (target) log(t('obs.paperFolder', target.notePath));
       }
       dest(folder.name+notePath());remember(folder.name);
       log(t('obs.permState', perm));
@@ -285,8 +591,8 @@
       try {
         if (!(await isVault(folder))) {await refresh();return;}
         const started2 = performance.now();
-        if (!target) target = await paperFolder(folder, await jobCitations(job), job).catch(() => null);
-        const writeExport = () => writeJob(folder, target || EXPORT_FOLDER, job, log);
+        if (!target) target = await resolvePaperTarget(folder, await jobCitations(job), job).catch(() => null);
+        const writeExport = () => target ? writePaperJob(folder, target, job, log) : writeJob(folder, EXPORT_FOLDER, job, log);
         const result = win.navigator.locks ? await win.navigator.locks.request('obsidian-export-write',writeExport) : await writeExport();
         done = true;
         const url = obsidianUrl(result.name, folder.name, result.notePath);
@@ -329,7 +635,7 @@
     refresh();
   }
 
-  const api = {CHUNK, frontmatter, paperFolder, safeSegment, safePath, uniqueName, toBase64, fromBase64, obsidianUrl, sendJob, receiver, writeJob, boot};
+  const api = {CHUNK, frontmatter, paperFolder, resolvePaperTarget, mergePaperNote, rewriteExportMarkdown, writePaperJob, safeSegment, safePath, uniqueName, toBase64, fromBase64, obsidianUrl, sendJob, receiver, writeJob, boot};
   root.ChatExportObsidian = api;
   if (typeof module !== 'undefined') module.exports = api;
   // The page shows the language picked in the settings (read first), or the browser's.

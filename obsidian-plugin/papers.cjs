@@ -292,7 +292,11 @@ class PaperLinks {
       refresh();
     }));
     plugin.registerEvent(metadataCache.on('changed',file=>{
-      if (this.sidecar(file) && !this.states.has(file.path)) void this.run(file);
+      if (this.sidecar(file) && !this.moving.has(file.path)) {
+        const prev = this.states.get(file.path);
+        const mtime = file.stat?.mtime;
+        if (!prev || (mtime && prev.mtime && prev.mtime !== mtime)) void this.run(file);
+      }
       if (file.path.startsWith(PAPERS) || file.path.startsWith(EXPORTS)) refresh();
     }));
     const checkNewExports = () => {
@@ -490,6 +494,8 @@ class PaperLinks {
     const task = this.process(file, manual, options).then(result=>{
       if (!result || this.stopped) return;
       const finalPath = result.path || file.path || path;
+      const finalFile = this.app.vault.getAbstractFileByPath(finalPath) || file;
+      result.mtime = finalFile?.stat?.mtime;
       if (finalPath !== path) this.states.delete(path);
       this.states.set(finalPath, result);
       this.refreshPanels();

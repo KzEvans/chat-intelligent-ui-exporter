@@ -479,17 +479,23 @@
     const mergedMd = mergePaperNote({existingText, exportMd: job.md, target, meta: job.meta});
     const rewrittenFiles = await rewriteExportFiles(job.files, target.assetPrefix);
     const write = async (parent, file, blob) => {const writable = await (await parent.getFileHandle(file, {create: true})).createWritable();await writable.write(blob);await writable.close();};
-    let bytes = mergedMd.length;const renamed = [];
-    for (const f of rewrittenFiles) {
+    const writeOne = async f => {
       const parts = safePath(f.path);
-      if (!parts.length) continue;
+      if (!parts.length) return;
       let parent = dir;
       for (const part of parts.slice(0, -1)) parent = await parent.getDirectoryHandle(part, {create: true});
       await write(parent, parts.at(-1), f.blob);
       bytes += f.blob.size;
       log(t('obs.wrote', parts.join('/'), (f.blob.size / 1024).toFixed(0)));
-    }
+    };
+    let bytes = mergedMd.length;const renamed = [];
+    const sidecars = rewrittenFiles.filter(f => f.origPath === 'ui/citations.json');
+    const assets = rewrittenFiles.filter(f => f.origPath !== 'ui/citations.json');
+    // Write card JSONs & assets first, then the paper note itself, then citations.json last so
+    // Obsidian's create/modify handler reads the updated note and all assets already on disk.
+    for (const f of assets) await writeOne(f);
     await write(dir, target.fileName, new Blob([mergedMd], {type: 'text/markdown'}));
+    for (const f of sidecars) await writeOne(f);
     return {name: target.name, notePath: target.notePath, files: rewrittenFiles.length, bytes, renamed, replaced: Boolean(existingText), paperNote: true};
   }
   const jobCitations = async job => {

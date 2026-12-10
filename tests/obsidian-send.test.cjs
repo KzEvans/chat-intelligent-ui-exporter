@@ -118,3 +118,46 @@ test('extension files hold no characters Chrome refuses to load ("isn\'t UTF-8 e
     assert.equal(bad,undefined,`${f} has U+${bad?.toString(16)}`);
   }
 });
+
+test('Obsidian retains the Intelligent UI card and puts its two AppBlocks outside the folded card text', async()=>{
+  const dom=new JSDOM('<div></div>',{url:'https://chatgpt.com/c/chat',runScripts:'outside-only'}),w=dom.window;
+  try{
+    const renderer=require('../extension/dil-render.js'),vm=require('node:vm');
+    const dil={code:'DIL.render(__dil.jsx("card",null,__dil.jsx("text",null,"研究结论保留"),__dil.jsx("__chatgptClientDefinedWidget",{invocationId:"first"}),__dil.jsx("__chatgptClientDefinedWidget",{invocationId:"second"})))',clientDefinedWidgets:{first:{refIndex:0},second:{refIndex:1}}};
+    const refs=['厚度图','聚集数图'].map((title,i)=>({type:'widget',data:{widget_type:'app_block',app_block_id:'chart-'+(i+1),title,content:'<p>chart '+(i+1)+'</p>'}}));
+    const message={id:'a',author:{role:'assistant'},channel:'final',recipient:'all',content:{content_type:'text',parts:['总结']},metadata:{model_dil_v2:dil,content_references:refs}};
+    w.fetch=async p=>p==='/api/auth/session'?{ok:true,json:async()=>({accessToken:'t'})}:{ok:true,json:async()=>({conversation_id:'chat',title:'测试图表',current_node:'a',mapping:{a:{parent:null,children:[],message}}})};
+    w.ChatExportDilRender=renderer;
+    w.ChatExportDilEvaluate=async d=>renderer.evaluate(d,(code,scope)=>vm.runInNewContext(code,scope,{timeout:1000}));
+    w.ChatExportDilSnapshot=async d=>({segments:renderer.segments(await w.ChatExportDilEvaluate(d)).map(s=>s.kind==='card'?{...s,png:new Uint8Array([1]).buffer,width:10,height:10}:s)});
+    w.ChatExportAppBlockPreview=async b=>{if(b.invocationId==='second')throw Error('预览 SVG 无法加载');return {png:new Uint8Array([137,80,78,71]).buffer,width:400,height:240};};
+    const connect=[],opened=[];
+    w.chrome={runtime:{sendMessage:async m=>{opened.push(m);return {id:1};},onConnect:{addListener:f=>connect.push(f)}}};
+    w.Blob.prototype.arrayBuffer??=function(){return new Promise(ok=>{const reader=new w.FileReader();reader.onload=()=>ok(reader.result);reader.readAsArrayBuffer(this);});};
+    w.localStorage.setItem('chatExport.exportKind',JSON.stringify('obsidian'));
+    for(const f of ['fast-text.js','settings.js','ui-kit.js','obsidian-send.js','fast-content.js'])w.eval(fs.readFileSync(`extension/${f}`,'utf8'));
+    const panel=w.document.querySelector('[data-archive-owned="fast-text"]').shadowRoot;
+    for(let i=0;i<100&&panel.getElementById('preview').disabled;i++)await new Promise(r=>setTimeout(r,5));
+    panel.getElementById('export').click();
+    for(let i=0;i<100&&!opened.length;i++)await new Promise(r=>setTimeout(r,5));
+    assert.equal(opened[0]?.type,'obsidian:open',panel.getElementById('status').textContent);
+    const [panelEnd,relayEnd]=portPair(),take=ob.receiver();let job=null;
+    relayEnd.onMessage.addListener(m=>{job=take(m)||job;if(m.type==='end')relayEnd.postMessage({type:'received'});});
+    connect.forEach(f=>f({...panelEnd,name:`obsidian:${opened[0].job}`}));
+    for(let i=0;i<100&&!job;i++)await new Promise(r=>setTimeout(r,5));
+    assert.ok(job,panel.getElementById('status').textContent);
+    const {md,files}=job;
+    const fold=md.indexOf('> [!note]- 卡片文字');
+    assert.ok(fold>=0,md);
+    assert.match(md.slice(0,fold),/^!\[交互卡片\]\(assets\/card-a-1\.png\)\n\n!\[嵌入应用预览：厚度图\]\(assets\/appblock-a-chart-1\.png\)/m);
+    assert.match(md.slice(0,fold),/^> \[!chatgpt-appblock\] 厚度图：\[ui\/appblock-a-chart-1\.html\]/m);
+    assert.match(md.slice(0,fold),/^嵌入应用「聚集数图」预览未生成（预览 SVG 无法加载）/m);
+    assert.match(md.slice(0,fold),/^> \[!chatgpt-appblock\] 聚集数图：\[ui\/appblock-a-chart-2\.html\]/m);
+    assert.match(md.slice(fold),/^> 研究结论保留/m);
+    assert.doesNotMatch(md.slice(fold),/^>.*appblock-a-chart-/m);
+    assert.ok(files.some(a=>a.path==='assets/card-a-1.png'));
+    assert.ok(files.some(a=>a.path==='assets/appblock-a-chart-1.png'));
+    assert.ok(!files.some(a=>a.path==='assets/appblock-a-chart-2.png'));
+    for(let i=1;i<=2;i++)assert.match(await files.find(a=>a.path===`ui/appblock-a-chart-${i}.html`).blob.text(),new RegExp(`<p>chart ${i}</p>`));
+  }finally{dom.window.close();}
+});

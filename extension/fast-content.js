@@ -762,7 +762,7 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
   // Pictures already drawn in the card are left out of the folded text.
   // Every card's outcome (table, png or text, and why a table fell back) goes into manifest.json.
   // Cards without a picture are reported once per message: how many, and the first reason.
-  async function cardMarkdown(m,assets,warnings,cards,pdf){let n=0;const parts=[],failed=[];for(const s of m.segments)parts.push(await (async()=>{
+  async function cardMarkdown(m,assets,warnings,cards,{pdf,obsidian}){let n=0;const parts=[],failed=[];for(const s of m.segments)parts.push(await (async()=>{
     let fallback;
     const html=htmlCards()&&!pdf,list=s.kind==='card'?(s.list||(html?s.looseList:null)):null;
     if(list){try{const out=await pictureTable(m,{...s,list},n+1,assets,html);cards.push({messageId:m.id,card:++n,layout:out.layout,pictures:list.length,...(out.fallback?{fallback:out.fallback}:{})});return out.md;}catch(e){fallback=e?.message||String(e);}}
@@ -770,9 +770,13 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
     cards.push({messageId:m.id,card:n+1,layout:'png',fallback});
     const path=`assets/card-${safeName(m.id)}-${++n}.png`;
     assets.push({path,blob:new Blob([s.png],{type:'image/png'}),messageId:m.id,width:s.width,height:s.height,kind:'card-image'});
-    const words=squeeze(s.md.replace(/!\[[^\]]*\]\(([^)\s]+)\) ?/g,(x,u)=>m.drawnImages?.has(u)?'':x)).trim();
+    const widgets=new Set();
+    const body=obsidian?s.md.replace(widgetToken,token=>{widgets.add(token);return ''; }):s.md;
+    const words=squeeze(body.replace(/!\[[^\]]*\]\(([^)\s]+)\) ?/g,(x,u)=>m.drawnImages?.has(u)?'':x)).trim();
     const text=words?`\n\n> [!note]- ${t('md.cardText')}\n${words.split('\n').map(l=>l?`> ${l}`:'>').join('\n')}`:'';
-    return `![${t('md.card')}](${path})${text}`;
+    // Keep the card image and its searchable text; don't bury its apps inside an Obsidian fold.
+    const apps=widgets.size?`\n\n${[...widgets].join('\n\n')}`:'';
+    return `![${t('md.card')}](${path})${apps}${text}`;
   })());
   if(failed.length)warnings.push(`${m.id}: ${failed.length>1?t('warn.cardImagesFailed',failed.length,failed[0]):t('warn.cardImageFailed',failed[0])}`);
   return parts.filter(Boolean).join('\n\n');}
@@ -797,7 +801,7 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
   async function send(message){const response=await chrome.runtime.sendMessage(message);if(response?.error)throw Error(response.error);return response;}
   // Recorded in the manifest so an export shows whether the tab went to the background.
   let hiddenDuringExport=false;document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')hiddenDuringExport=true;});
-  async function build(zip,mode){const html=mode==='html',pdf=mode==='pdf';assertCurrent();const selected=ids();if(!selected.length)throw Error(t('err.selectOne'));
+  async function build(zip,mode){const html=mode==='html',pdf=mode==='pdf',obsidian=mode==='obsidian'||(mode==='zip'&&cfg().profile==='obsidian');assertCurrent();const selected=ids();if(!selected.length)throw Error(t('err.selectOne'));
     // Card pictures that failed while the tab was in the background are drawn again first.
     if(zip&&!html){const n=state.messages.filter(m=>selected.includes(m.id)&&m.dil?.code&&failedCards(m)).length;if(n&&document.visibilityState==='visible'){$('status').textContent=t('status.rendering',n);await redrawCards(selected);assertCurrent();}}
     hiddenDuringExport=document.visibilityState==='hidden';const started=performance.now(),messages=[],assets=[],warnings=[],cards=[];
@@ -808,7 +812,7 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
       // text, no picture), ChatGPT's fallback text stands in.
       const fallbackText=escapeProseHtml()||pdf?original.mdEscaped??original.md:original.md;
       const withCards=zip&&original.segments&&(original.staticMd||original.segments.some(s=>s.kind==='card'));
-      const text=withCards?((html?htmlSegments(original):await cardMarkdown(original,assets,warnings,cards,pdf)).trim()||fallbackText):original.staticMd||fallbackText;
+      const text=withCards?((html?htmlSegments(original):await cardMarkdown(original,assets,warnings,cards,{pdf,obsidian})).trim()||fallbackText):original.staticMd||fallbackText;
       const md=!original.staticMd&&original.rescuedMd?`${text}\n\n${original.rescuedMd}`:text;
       // Components added by ChatGPT after this version: their text is kept, and the note says which ones.
       if(original.unknownComponents?.length)warnings.push(`${original.id}: ${t('warn.unknownComponents',original.unknownComponents.join(', '))}`);
@@ -816,7 +820,7 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
     }
     // The shared links are made while the pictures are copied; the card that asks counts once they are found.
     shotGap=0;const search=new Promise(r=>{searched=r;});const linking=learningLinks(messages,mode,search);linking.catch(()=>{});
-    try{if(zip)await attachData(messages,assets,warnings,html);
+    try{if(zip)await attachData(messages,assets,warnings,{html,obsidian});
     // Only the text: what the ZIP would hold is named where it was.
     else for(const m of messages)m.md=m.md.replace(mapLink,'').replace(learningLink,'').replace(/\[((?:\\.|[^\]\\])*)\]\(attachment:[\w-]+\)/g,(_,name)=>t('md.attachmentInZip',name)).replace(/\[([^\]]*)\]\(datatable:[\w-]+\)/g,(_,label)=>t('md.tableInZip',label)).replace(/!\[[^\]]*\]\(asset:[\w-]+\)/g,()=>t('md.imageInZip')).replace(/\[([^\]]*)\]\(sandbox:\/[^)\s]+\)/g,(_,name)=>t('md.codeFileInZip',name)).replace(widgetToken,(_,id)=>t('md.appInZip',blocksOf(m).find(b=>b.invocationId===id)?.title||id));
       searched();if(notice.asking())$('status').textContent=t('status.learningShareAsk');
@@ -830,7 +834,7 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
   }
   // Data-first archive: original images via the files API and Intelligent UI
   // data as stored on the message, all in parallel and without the page.
-  async function attachData(messages,assets,warnings,html=false){
+  async function attachData(messages,assets,warnings,{html,obsidian}){
     const signal=controller.signal,request=window.fetch.bind(window),safe=id=>String(id).replace(/[^\w-]/g,'_');
     const fileIds=messages.flatMap(m=>(m.images||[]).map(i=>i.fileId));
     if(fileIds.length)$('status').textContent=t('status.downloadingImages',fileIds.length);
@@ -889,7 +893,9 @@ button:focus-visible{outline:2px solid #7D8F80;outline-offset:2px}
       m.md=m.md.replace(/^([> ]*)(.*?)\u0000APPBLOCK:([^\u0000]*)\u0000/gm,(_,quote,before,id)=>{const b=blocks.find(x=>x.invocationId===id);if(!b)return `${quote}${before}${t('md.appMissing',id)}`;linked.add(b.path);
         const shot=m.appPreviews?.[id],lines=[];
         if(shot?.png){const png=b.path.replace(/^ui\//,'assets/').replace(/\.html$/,'.png');assets.push({path:png,blob:new Blob([shot.png],{type:'image/png'}),messageId:m.id,width:shot.width,height:shot.height,kind:'appblock-preview'});lines.push(`![${t('md.appPreview',b.title)}](${png})`,'');}
-        else if(shot?.error)warnings.push(`${m.id}: ${t('warn.appPreviewFailed',b.title,shot.error)}`);
+        else if(shot?.error||obsidian){const note=t('warn.appPreviewFailed',b.title,shot?.error||t('err.unknown'));
+          if(shot?.error)warnings.push(`${m.id}: ${note}`);
+          if(obsidian)lines.push(note.replace(/\s*\n\s*/g,' '),'');}
         lines.push(`> [!chatgpt-appblock] ${t('md.appLink',b.title,`[${b.path}](${b.path})`)}`);
         return `${quote}${before}${lines.join(`\n${quote}`)}`;});
       // AppBlocks hidden in the default state (e.g. behind a checkbox) are still listed.

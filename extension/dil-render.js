@@ -1651,7 +1651,8 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
         const bg = getComputedStyle(document.body).backgroundColor, body = new XMLSerializer().serializeToString(clone).replace(/^<body/, '<div').replace(/<\/body>$/, '</div>');
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" class="ab-html" style="width:${width}px;font-family:system-ui,sans-serif"><style>${css.replace(/<\/style/gi, '')}</style>${body.replace(/^<div/, '<div class="ab-body"')}</div></foreignObject></svg>`;
         const image = new Image();
-        await new Promise((ok, no) => {image.onload = ok;image.onerror = () => no(Error(t('dil.e.previewSvg')));image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;});
+        // This function is serialized into an isolated frame; translate errors in the parent.
+        await new Promise((ok, no) => {image.onload = ok;image.onerror = () => no(Error('appblock-preview-svg'));image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;});
         const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
         canvas.width = width * 2;canvas.height = height * 2;ctx.scale(2, 2);ctx.fillStyle = bg && bg !== 'rgba(0, 0, 0, 0)' ? bg : '#fff';ctx.fillRect(0, 0, width, height);ctx.drawImage(image, 0, 0);
         send({png:canvas.toDataURL('image/png'), width, height});
@@ -1672,7 +1673,9 @@ a.link{color:#2964aa}a.img-link{display:contents}.cite a{color:inherit;text-deco
     frame.style.cssText = `position:absolute;left:0;top:0;width:700px;height:${Number(frameHeight)}px;border:0`;
     return new Promise((resolve, reject) => {
       const finish = (fn, value) => {view.removeEventListener('message', onMessage);clearTimeout(timer);frame.remove();fn(value);};
-      const onMessage = event => {if (event.source !== frame.contentWindow || event.data?.nonce !== nonce) return;event.data.error ? finish(reject, Error(event.data.error)) : finish(resolve, event.data);};
+      const onMessage = event => {if (event.source !== frame.contentWindow || event.data?.nonce !== nonce) return;
+        const error = event.data.error;
+        error ? finish(reject, Error(error === 'appblock-preview-svg' ? t('dil.e.previewSvg') : error)) : finish(resolve, event.data);};
       const timer = setTimeout(() => finish(reject, Error(t('dil.e.previewTimeout'))), timeout);
       view.addEventListener('message', onMessage);
       frame.srcdoc = appBlockCaptureHtml(block, nonce, {wait});
